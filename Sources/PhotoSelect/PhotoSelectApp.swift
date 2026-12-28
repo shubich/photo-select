@@ -137,7 +137,11 @@ private struct ContentView: View {
         } else if busy {
             ProgressView(loading ? "Открываем папку…" : "Переносим фото в Корзину…")
         } else if let index = selectedIndex {
-            PhotoPreview(photo: photos[index], maxPixels: 3200, allowsZoom: true).id(photos[index].id)
+            let photo = photos[index]
+            PhotoPreview(photo: photo, maxPixels: 3200, allowsZoom: true) {
+                reviewSheet = .cleanup(CleanupPlan(singlePhoto: photo))
+            }
+            .id(photo.id)
         } else if photos.isEmpty {
             Text(folder == nil ? "Откройте папку с фотографиями" : "В папке нет фотографий")
                 .foregroundStyle(.secondary)
@@ -350,6 +354,13 @@ struct CleanupPlan: Sendable {
         }
     }
 
+    init(singlePhoto photo: Photo) {
+        batches = [TrashBatch(photos: [photo])]
+        explanation = photo.keep
+            ? "Снимок отмечен «Оставить». При подтверждении в Корзину попадёт только этот снимок."
+            : "В Корзину попадёт только текущий снимок."
+    }
+
     init(matchBatches: [TrashBatch]) {
         batches = matchBatches
         let retained = matchBatches.reduce(0) { $0 + $1.retained.count }
@@ -418,6 +429,7 @@ struct PhotoPreview: View {
     var maxPixels = 2400
     var showsName = true
     var allowsZoom = false
+    var onTrash: (() -> Void)? = nil
     @State private var image: CGImage?
     @State private var failed = false
 
@@ -440,7 +452,18 @@ struct PhotoPreview: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            if showsName { Text(photo.name).lineLimit(1).truncationMode(.middle) }
+            if showsName {
+                HStack {
+                    Text(photo.name).lineLimit(1).truncationMode(.middle)
+                    if let onTrash {
+                        Button(role: .destructive, action: onTrash) {
+                            Image(systemName: "trash")
+                        }
+                        .help("Переместить текущий снимок в Корзину")
+                        .accessibilityLabel("Переместить текущий снимок в Корзину")
+                    }
+                }
+            }
         }
         .padding(showsName ? 16 : 0)
         .task {
