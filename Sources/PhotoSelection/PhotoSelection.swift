@@ -8,7 +8,7 @@ public struct Photo: Identifiable, Sendable {
     public var keep = false
     public var rating: Int?
     private let stamp: FileStamp
-    var byteCount: UInt64? { stamp.size }
+    public var byteCount: UInt64? { stamp.size }
 
     init(url: URL) throws {
         self.url = url

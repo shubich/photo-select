@@ -39,6 +39,7 @@ private struct ContentView: View {
     @State private var folder: URL?
     @State private var photos: [Photo] = []
     @State private var selection: URL?
+    @State private var previewResolution: (id: URL, text: String?)?
     @State private var mode: CleanupMode = .unmarked
     @State private var threshold = 2
     @State private var reviewSheet: ReviewSheet?
@@ -137,7 +138,11 @@ private struct ContentView: View {
         } else if busy {
             ProgressView(loading ? "Открываем папку…" : "Переносим фото в Корзину…")
         } else if let index = selectedIndex {
-            PhotoPreview(photo: photos[index], maxPixels: 3200, allowsZoom: true).id(photos[index].id)
+            let photo = photos[index]
+            PhotoPreview(photo: photo, maxPixels: 3200, showsName: false, allowsZoom: true) { resolution in
+                previewResolution = (photo.id, resolution)
+            }
+            .id(photo.id)
         } else if photos.isEmpty {
             Text(folder == nil ? "Откройте папку с фотографиями" : "В папке нет фотографий")
                 .foregroundStyle(.secondary)
@@ -160,7 +165,8 @@ private struct ContentView: View {
                     .keyboardShortcut(.rightArrow, modifiers: [])
                     .disabled(photos.isEmpty || selectedIndex == photos.count - 1)
                 if let index = selectedIndex {
-                    Text("\(index + 1) / \(photos.count)").monospacedDigit()
+                    Text("\(index + 1) / \(photos.count)").monospacedDigit().fixedSize()
+                    photoDetails(photos[index])
                 }
                 Spacer()
                 Button(role: .destructive) {
@@ -223,6 +229,28 @@ private struct ContentView: View {
             }
         }
         .disabled(busy)
+    }
+
+    private func photoDetails(_ photo: Photo) -> some View {
+        HStack(spacing: 6) {
+            Text(photo.name)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .help(photo.name)
+                .layoutPriority(-1)
+            if let bytes = photo.byteCount {
+                let megabytes = Double(bytes) / 1_000_000
+                let amount = max(megabytes, bytes > 0 ? 0.01 : 0)
+                    .formatted(.number.precision(.fractionLength(0...2)))
+                Text(bytes > 0 && megabytes < 0.01 ? "< \(amount) МБ" : "\(amount) МБ")
+                    .fixedSize()
+            }
+            if previewResolution?.id == photo.id, let resolution = previewResolution?.text {
+                Text(resolution).fixedSize()
+            }
+        }
+        .font(.body)
+        .foregroundStyle(.secondary)
     }
 
     private func step(_ offset: Int) {
@@ -440,6 +468,7 @@ struct PhotoPreview: View {
     var maxPixels = 2400
     var showsName = true
     var allowsZoom = false
+    var onResolution: ((String?) -> Void)? = nil
     @State private var image: CGImage?
     @State private var failed = false
 
@@ -468,19 +497,36 @@ struct PhotoPreview: View {
         .task {
             let url = photo.url
             let maxPixels = maxPixels
-            let thumbnail = await Task.detached(priority: .userInitiated) { () -> CGImage? in
-                guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+            let readsResolution = onResolution != nil
+            let result = await Task.detached(priority: .userInitiated) { () -> (image: CGImage?, resolution: String?) in
+                guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return (nil, nil) }
                 let options: [CFString: Any] = [
                     kCGImageSourceCreateThumbnailFromImageAlways: true,
                     kCGImageSourceCreateThumbnailWithTransform: true,
                     kCGImageSourceThumbnailMaxPixelSize: maxPixels,
                     kCGImageSourceShouldCacheImmediately: true,
                 ]
-                return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+                let resolution = readsResolution ? Self.resolution(of: source) : nil
+                return (CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary), resolution)
             }.value
             guard !Task.isCancelled else { return }
-            image = thumbnail
-            failed = thumbnail == nil
+            image = result.image
+            failed = result.image == nil
+            onResolution?(result.resolution)
+        }
+    }
+
+    nonisolated private static func resolution(of source: CGImageSource) -> String? {
+        let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        guard let width = properties?[kCGImagePropertyPixelWidth] as? Int, width > 0,
+              let height = properties?[kCGImagePropertyPixelHeight] as? Int, height > 0 else { return nil }
+        let orientation = (properties?[kCGImagePropertyOrientation] as? UInt32)
+            .flatMap(CGImagePropertyOrientation.init(rawValue:))
+        switch orientation {
+        case .left, .leftMirrored, .right, .rightMirrored:
+            return "\(height) × \(width)"
+        default:
+            return "\(width) × \(height)"
         }
     }
 }
