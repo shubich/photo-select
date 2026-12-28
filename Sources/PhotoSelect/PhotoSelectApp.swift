@@ -16,22 +16,27 @@ struct PhotoSelectApp: App {
 
 private struct ContentView: View {
     private enum CleanupMode: Hashable { case unmarked, rating }
+    private struct ScanActivity {
+        let title: String
+        let cancel: () -> Void
+    }
 
     @State private var folder: URL?
     @State private var photos: [Photo] = []
     @State private var selection: URL?
     @State private var mode: CleanupMode = .unmarked
     @State private var threshold = 2
-    @State private var plan: CleanupPlan?
+    @State private var reviewSheet: ReviewSheet?
     @State private var notice: Notice?
     @State private var loading = false
     @State private var cleaning = false
+    @State private var scanActivity: ScanActivity?
 
     private var selectedIndex: Int? { photos.firstIndex { $0.id == selection } }
     private var activeRule: CleanupRule { mode == .unmarked ? .unmarked : .ratedAtMost(threshold) }
     private var candidates: [Photo] { activeRule.candidates(in: photos) }
     private var keptCount: Int { photos.filter(\.keep).count }
-    private var busy: Bool { loading || cleaning }
+    private var busy: Bool { loading || cleaning || scanActivity != nil }
 
     var body: some View {
         HSplitView {
@@ -46,6 +51,14 @@ private struct ContentView: View {
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
+                    Menu("Найти…") {
+                        Button("Точные дубликаты") { scan(.duplicates) }
+                            .disabled(photos.count < 2)
+                        Button("Похожие снимки") { scan(.similar) }
+                            .disabled(photos.count < 2)
+                        Button("Повреждённые снимки", action: scanIntegrity)
+                    }
+                    .disabled(busy || photos.isEmpty)
                     Button("Открыть папку…", action: openFolder)
                         .keyboardShortcut("o", modifiers: .command)
                         .disabled(busy)
@@ -57,11 +70,15 @@ private struct ContentView: View {
                 controls.padding()
             }
         }
-        .sheet(item: $plan) { plan in
-            CleanupSheet(plan: plan, onConfirm: {
-                self.plan = nil
-                clean(plan)
-            }, onCancel: { self.plan = nil })
+        .sheet(item: $reviewSheet) { sheet in
+            switch sheet {
+            case .cleanup(let plan):
+                CleanupSheet(plan: plan, onConfirm: { confirm(plan) }, onCancel: { reviewSheet = nil })
+            case .matches(let kind, let result):
+                MatchReview(kind: kind, result: result, onConfirm: confirm, onClose: { reviewSheet = nil })
+            case .integrity(let result):
+                IntegrityReview(result: result, onConfirm: confirm, onClose: { reviewSheet = nil })
+            }
         }
         .alert(item: $notice) { notice in
             Alert(title: Text(notice.title), message: Text(notice.message))
@@ -96,7 +113,12 @@ private struct ContentView: View {
     }
 
     @ViewBuilder private var preview: some View {
-        if busy {
+        if let scanActivity {
+            VStack(spacing: 12) {
+                ProgressView(scanActivity.title)
+                Button("Отменить поиск", action: scanActivity.cancel)
+            }
+        } else if busy {
             ProgressView(loading ? "Открываем папку…" : "Переносим фото в Корзину…")
         } else if let index = selectedIndex {
             PhotoPreview(photo: photos[index]).id(photos[index].id)
@@ -214,7 +236,46 @@ private struct ContentView: View {
     private func review() {
         let batch = candidates
         guard !batch.isEmpty, activeRule != .unmarked || keptCount > 0 else { return }
-        plan = CleanupPlan(photos: batch, rule: activeRule)
+        reviewSheet = .cleanup(CleanupPlan(photos: batch, rule: activeRule))
+    }
+
+    private func scan(_ kind: MatchKind) {
+        let snapshot = photos
+        runScan("Ищем совпадения…") {
+            try PhotoMatches.scan(snapshot, for: kind)
+        } review: { .matches(kind, $0) }
+    }
+
+    private func scanIntegrity() {
+        let snapshot = photos
+        runScan("Проверяем целостность снимков…") {
+            try PhotoIntegrity.scan(snapshot)
+        } review: { .integrity($0) }
+    }
+
+    private func runScan<Result: Sendable>(
+        _ title: String,
+        work: @escaping @Sendable () throws -> Result,
+        review: @escaping (Result) -> ReviewSheet
+    ) {
+        let task = Task.detached(priority: .userInitiated, operation: work)
+        scanActivity = ScanActivity(title: title, cancel: { task.cancel() })
+        Task {
+            defer { scanActivity = nil }
+            do {
+                let result = try await task.value
+                if !task.isCancelled { reviewSheet = review(result) }
+            } catch is CancellationError {
+                return
+            } catch {
+                notice = Notice(title: "Не удалось завершить поиск", message: error.localizedDescription)
+            }
+        }
+    }
+
+    private func confirm(_ plan: CleanupPlan) {
+        reviewSheet = nil
+        clean(plan)
     }
 
     private func clean(_ plan: CleanupPlan) {
@@ -223,13 +284,10 @@ private struct ContentView: View {
             let result = await Task.detached(priority: .userInitiated) {
                 var moved = Set<URL>()
                 var failures: [String] = []
-                for photo in plan.photos {
-                    do {
-                        try photo.moveToTrash()
-                        moved.insert(photo.id)
-                    } catch {
-                        failures.append("\(photo.name): \(error.localizedDescription)")
-                    }
+                for batch in plan.batches {
+                    let result = batch.moveToTrash()
+                    moved.formUnion(result.moved)
+                    failures.append(contentsOf: result.failures)
                 }
                 return (moved, failures)
             }.value
@@ -248,23 +306,50 @@ private struct ContentView: View {
     }
 }
 
-private struct CleanupPlan: Identifiable, Sendable {
-    let id = UUID()
-    let photos: [Photo]
-    let rule: CleanupRule
+private enum ReviewSheet: Identifiable {
+    case cleanup(CleanupPlan)
+    case matches(MatchKind, MatchResult)
+    case integrity(IntegrityResult)
 
-    var explanation: String {
-        switch rule {
-        case .unmarked:
-            return "В список вошли все фото без отметки «Оставить», в том числе те, которые вы могли ещё не просмотреть."
-        case .ratedAtMost(let threshold):
-            return "В список вошли фото с оценкой не выше \(threshold) ★. Фото без оценок и фото с отметкой «Оставить» не затрагиваются."
+    var id: String {
+        switch self {
+        case .cleanup: return "cleanup"
+        case .matches(let kind, _): return kind.rawValue
+        case .integrity: return "integrity"
         }
     }
 }
 
-private struct CleanupSheet: View {
+struct CleanupPlan: Sendable {
+    let batches: [TrashBatch]
+    let explanation: String
+    var photos: [Photo] { batches.flatMap(\.photos) }
+
+    init(photos: [Photo], rule: CleanupRule) {
+        batches = [TrashBatch(photos: photos)]
+        switch rule {
+        case .unmarked:
+            explanation = "В список вошли все фото без отметки «Оставить», в том числе те, которые вы могли ещё не просмотреть."
+        case .ratedAtMost(let threshold):
+            explanation = "В список вошли фото с оценкой не выше \(threshold) ★. Фото без оценок и фото с отметкой «Оставить» не затрагиваются."
+        }
+    }
+
+    init(matchBatches: [TrashBatch]) {
+        batches = matchBatches
+        let retained = matchBatches.reduce(0) { $0 + $1.retained.count }
+        explanation = "В список вошли только снимки из добавленных групп. В этих группах останется фото: \(retained)."
+    }
+
+    init(suspectPhotos: [Photo]) {
+        batches = [TrashBatch(photos: suspectPhotos)]
+        explanation = "В списке только подозрительные снимки, которые вы вручную отметили для переноса в Корзину."
+    }
+}
+
+struct CleanupSheet: View {
     let plan: CleanupPlan
+    var cancelTitle = "Отмена"
     let onConfirm: () -> Void
     let onCancel: () -> Void
 
@@ -283,7 +368,7 @@ private struct CleanupSheet: View {
             .frame(minHeight: 220)
             HStack {
                 Spacer()
-                Button("Отмена", action: onCancel).keyboardShortcut(.cancelAction)
+                Button(cancelTitle, action: onCancel).keyboardShortcut(.cancelAction)
                 Button("В Корзину", role: .destructive, action: onConfirm)
             }
         }
@@ -298,8 +383,10 @@ private struct Notice: Identifiable {
     let message: String
 }
 
-private struct PhotoPreview: View {
+struct PhotoPreview: View {
     let photo: Photo
+    var maxPixels = 2400
+    var showsName = true
     @State private var image: CGImage?
     @State private var failed = false
 
@@ -318,17 +405,18 @@ private struct PhotoPreview: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            Text(photo.name).lineLimit(1).truncationMode(.middle)
+            if showsName { Text(photo.name).lineLimit(1).truncationMode(.middle) }
         }
-        .padding(16)
+        .padding(showsName ? 16 : 0)
         .task {
             let url = photo.url
+            let maxPixels = maxPixels
             let thumbnail = await Task.detached(priority: .userInitiated) { () -> CGImage? in
                 guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
                 let options: [CFString: Any] = [
                     kCGImageSourceCreateThumbnailFromImageAlways: true,
                     kCGImageSourceCreateThumbnailWithTransform: true,
-                    kCGImageSourceThumbnailMaxPixelSize: 2400,
+                    kCGImageSourceThumbnailMaxPixelSize: maxPixels,
                     kCGImageSourceShouldCacheImmediately: true,
                 ]
                 return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)

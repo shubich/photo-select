@@ -8,6 +8,7 @@ public struct Photo: Identifiable, Sendable {
     public var keep = false
     public var rating: Int?
     private let stamp: FileStamp
+    var byteCount: UInt64? { stamp.size }
 
     init(url: URL) throws {
         self.url = url
@@ -15,10 +16,14 @@ public struct Photo: Identifiable, Sendable {
     }
 
     public func moveToTrash(using fileManager: FileManager = .default) throws {
+        try verifyUnchanged(using: fileManager)
+        try fileManager.trashItem(at: url, resultingItemURL: nil)
+    }
+
+    public func verifyUnchanged(using fileManager: FileManager = .default) throws {
         guard try FileStamp(url: url, manager: fileManager) == stamp else {
             throw FileError.changed
         }
-        try fileManager.trashItem(at: url, resultingItemURL: nil)
     }
 
     private enum FileError: LocalizedError {

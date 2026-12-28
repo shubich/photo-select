@@ -1,4 +1,7 @@
+import CoreGraphics
 import Foundation
+import ImageIO
+import UniformTypeIdentifiers
 import XCTest
 @testable import PhotoSelection
 
@@ -44,6 +47,158 @@ final class PhotoSelectionTests: XCTestCase {
             XCTAssertThrowsError(try photo.moveToTrash())
             XCTAssertEqual(try Data(contentsOf: url), changedData)
         }
+    }
+
+    func testExactMatchesUseFileContentsNotNamesOrSizes() throws {
+        try withFolder { folder in
+            let first = try makeFile("original.jpg", in: folder)
+            let copy = try makeFile("copy.jpg", in: folder)
+            let different = try makeFile("other.jpg", in: folder)
+            try Data([1]).write(to: different)
+            let photos = try [first, different, copy].map(Photo.init(url:))
+
+            let result = try PhotoMatches.scan(photos, for: .duplicates)
+            XCTAssertEqual(result.groups.map { $0.photos.map(\.id) }, [[first, copy]])
+            XCTAssertTrue(result.failures.isEmpty)
+        }
+    }
+
+    func testSimilarMatchesGroupShiftedImagesButNotAnUnrelatedImage() throws {
+        try withFolder { folder in
+            let first = try makeImage("scene.png", in: folder, offset: 0)
+            let shifted = try makeImage("shifted.png", in: folder, offset: 5)
+            let different = try makeImage("different.png", in: folder, offset: nil)
+            let broken = try makeFile("broken.jpg", in: folder)
+            let copy = folder.appendingPathComponent("copy.png")
+            try FileManager.default.copyItem(at: first, to: copy)
+            let photos = try [first, different, shifted, broken, copy].map(Photo.init(url:))
+
+            let result = try PhotoMatches.scan(photos, for: .similar)
+            XCTAssertEqual(result.groups.map { Set($0.photos.map(\.id)) }, [Set([first, copy, shifted])])
+            XCTAssertEqual(result.failures.count, 1)
+            XCTAssertTrue(result.failures.first?.hasPrefix("broken.jpg:") == true)
+        }
+    }
+
+    func testGroupCleanupRequiresSurvivorsAndRespectsExistingKeepMarks() throws {
+        try withFolder { folder in
+            let urls = try (1...4).map { try makeFile("photo\($0).jpg", in: folder) }
+            var photos = try urls.map(Photo.init(url:))
+            photos[1].rating = 5
+            XCTAssertEqual(PhotoGroup(photos: photos).initialSelection(for: .duplicates), [urls[1]])
+            photos[0].keep = true
+            photos[2].keep = true
+            let group = PhotoGroup(photos: photos)
+
+            XCTAssertNil(PhotoGroup(photos: [photos[1], photos[3]]).cleanup(keeping: [], for: .duplicates))
+            XCTAssertNil(PhotoGroup(photos: [photos[1], photos[3]]).cleanup(keeping: [], for: .similar))
+            XCTAssertNil(group.cleanup(keeping: [urls[1]], for: .duplicates))
+            XCTAssertEqual(group.cleanup(keeping: [], for: .duplicates)?.retained.map(\.id), [urls[0], urls[2]])
+            XCTAssertEqual(group.cleanup(keeping: [urls[1]], for: .similar)?.photos.map(\.id), [urls[3]])
+        }
+    }
+
+    func testCleanupLeavesGroupAloneIfRetainedPhotoDisappears() throws {
+        try withFolder { folder in
+            let kept = try makeFile("kept.jpg", in: folder)
+            let extra = try makeFile("extra.jpg", in: folder)
+            let group = PhotoGroup(photos: try [kept, extra].map(Photo.init(url:)))
+            let batch = try XCTUnwrap(group.cleanup(keeping: [kept], for: .duplicates))
+            try FileManager.default.removeItem(at: kept)
+
+            let result = batch.moveToTrash()
+            XCTAssertTrue(result.moved.isEmpty)
+            XCTAssertEqual(result.failures.count, 1)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: extra.path))
+        }
+    }
+
+    func testIntegrityScanFindsEmptyMalformedAndTruncatedPhotos() throws {
+        try withFolder { folder in
+            let png = try makeImage("valid.png", in: folder, offset: 0)
+            let jpeg = try makeImage("valid.jpg", in: folder, offset: 0, type: .jpeg)
+            let tiff = try makeImage("valid.tiff", in: folder, offset: 0, type: .tiff)
+            let truncatedPNG = folder.appendingPathComponent("truncated.png")
+            let truncatedJPEG = folder.appendingPathComponent("truncated.jpg")
+            let corruptedPNG = folder.appendingPathComponent("corrupted.png")
+            let jpegWithTrailer = folder.appendingPathComponent("with-trailer.jpg")
+            let pngData = try Data(contentsOf: png)
+            let jpegData = try Data(contentsOf: jpeg)
+            try pngData.prefix(pngData.count / 2).write(to: truncatedPNG)
+            try jpegData.dropLast(2).write(to: truncatedJPEG)
+            try (jpegData + Data(repeating: 0, count: 128 * 1024)).write(to: jpegWithTrailer)
+            let imageData = try XCTUnwrap(pngData.range(of: Data("IDAT".utf8))).upperBound
+            var damagedData = pngData
+            damagedData[imageData + 6] ^= 0xff
+            try damagedData.write(to: corruptedPNG)
+            let empty = folder.appendingPathComponent("empty.jpg")
+            try Data().write(to: empty)
+            let malformed = try makeFile("malformed.png", in: folder)
+            let unsupported = try makeFile("unknown.unrecognized-photo-format", in: folder)
+            let photos = try [png, jpeg, tiff, jpegWithTrailer, truncatedPNG, truncatedJPEG,
+                              corruptedPNG, empty, malformed, unsupported]
+                .map(Photo.init(url:))
+
+            let result = try PhotoIntegrity.scan(photos)
+
+            XCTAssertEqual(result.suspects.map(\.id), [truncatedPNG, truncatedJPEG, corruptedPNG, empty, malformed])
+            XCTAssertEqual(result.skipped.count, 1)
+            XCTAssertTrue(result.skipped.first?.hasPrefix(unsupported.lastPathComponent) == true)
+        }
+    }
+
+    func testIntegrityTrashSelectionIsExplicitAndExcludesProtectedAndChangedPhotos() throws {
+        try withFolder { folder in
+            let chosen = try makeFile("chosen.jpg", in: folder)
+            let ignored = try makeFile("ignored.jpg", in: folder)
+            let protected = try makeFile("protected.jpg", in: folder)
+            let changed = try makeFile("changed.jpg", in: folder)
+            var photos = try [chosen, ignored, protected, changed].map(Photo.init(url:))
+            photos[2].keep = true
+            try Data([1, 2]).write(to: changed)
+
+            let result = try PhotoIntegrity.scan(photos)
+
+            XCTAssertEqual(result.suspects.map(\.id), [chosen, ignored, protected])
+            XCTAssertEqual(result.skipped.count, 1)
+            XCTAssertTrue(result.skipped.first?.hasPrefix("changed.jpg:") == true)
+            XCTAssertTrue(result.selectedForTrash([]).isEmpty)
+            XCTAssertEqual(result.selectedForTrash([chosen, protected, changed]).map(\.id), [chosen])
+            XCTAssertTrue(FileManager.default.fileExists(atPath: chosen.path))
+        }
+    }
+
+    private func makeImage(_ name: String, in folder: URL, offset: CGFloat?, type: UTType = .png) throws -> URL {
+        let context = try XCTUnwrap(CGContext(
+            data: nil, width: 256, height: 256, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        ))
+        if let offset {
+            context.setFillColor(red: 0.2, green: 0.65, blue: 0.9, alpha: 1)
+            context.fill(CGRect(x: 0, y: 0, width: 256, height: 256))
+            context.translateBy(x: offset, y: 0)
+            context.setFillColor(red: 0.95, green: 0.75, blue: 0.15, alpha: 1)
+            context.fillEllipse(in: CGRect(x: 160, y: 170, width: 55, height: 55))
+            context.setFillColor(red: 0.1, green: 0.35, blue: 0.12, alpha: 1)
+            context.move(to: CGPoint(x: -10, y: 0))
+            context.addLines(between: [CGPoint(x: 85, y: 194), CGPoint(x: 155, y: 83),
+                                       CGPoint(x: 195, y: 129), CGPoint(x: 266, y: 0)])
+            context.closePath()
+            context.fillPath()
+        } else {
+            for row in 0..<16 {
+                for column in 0..<16 {
+                    let shade: CGFloat = (row + column).isMultiple(of: 2) ? 0 : 1
+                    context.setFillColor(red: shade, green: shade, blue: shade, alpha: 1)
+                    context.fill(CGRect(x: column * 16, y: row * 16, width: 16, height: 16))
+                }
+            }
+        }
+        let url = folder.appendingPathComponent(name)
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, type.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, try XCTUnwrap(context.makeImage()), nil)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        return url
     }
 
     private func withFolder(_ body: (URL) throws -> Void) throws {
