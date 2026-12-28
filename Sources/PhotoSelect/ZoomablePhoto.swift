@@ -6,6 +6,7 @@ struct ZoomablePhoto: View {
     let image: CGImage
     let name: String
     var onRotate: ((PhotoRotation) -> Void)? = nil
+    var onInfo: (() -> Void)? = nil
     @State private var request: ZoomRequest?
 
     var body: some View {
@@ -44,6 +45,10 @@ struct ZoomablePhoto: View {
                     }
                     .help("Повернуть исходный файл вправо на 90°")
                     .accessibilityLabel("Повернуть снимок вправо на 90°")
+                }
+                if let onInfo {
+                    Divider().frame(height: 16)
+                    PhotoInfoButton(action: onInfo)
                 }
             }
         }

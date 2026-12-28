@@ -30,7 +30,16 @@ private final class PhotoSelectDelegate: NSObject, NSApplicationDelegate {
 }
 
 private struct ContentView: View {
-    private enum CleanupMode: Hashable { case unmarked, rating }
+    private enum CleanupMode: CaseIterable {
+        case unmarked, rating
+
+        var title: LocalizedStringKey {
+            switch self {
+            case .unmarked: "Без отметки «Оставить»"
+            case .rating: "По оценке"
+            }
+        }
+    }
     private struct ScanActivity {
         let title: String
         let cancel: () -> Void
@@ -105,6 +114,8 @@ private struct ContentView: View {
                             onClose: { reviewSheet = nil })
             case .integrity(let result):
                 IntegrityReview(result: result, onConfirm: confirm, onClose: { reviewSheet = nil })
+            case .info(let photo):
+                PhotoInfo(photo: photo, onClose: { reviewSheet = nil })
             }
         }
         .alert(item: $notice) { notice in
@@ -151,9 +162,12 @@ private struct ContentView: View {
             ProgressView(loading ? "Открываем папку…" : "Переносим фото в Корзину…")
         } else if let index = selectedIndex {
             let photo = photos[index]
-            PhotoPreview(photo: photo, maxPixels: 3200, showsName: false, allowsZoom: true, onRotate: rotateSelectedPhoto) { resolution in
-                previewResolution = (photo.id, resolution)
-            }
+            PhotoPreview(
+                photo: photo, maxPixels: 3200, showsName: false, allowsZoom: true,
+                onRotate: rotateSelectedPhoto,
+                onInfo: { reviewSheet = .info(photo) },
+                onResolution: { previewResolution = (photo.id, $0) }
+            )
             .id(photo.id)
             .id(previewRevision)
         } else if photos.isEmpty {
@@ -220,11 +234,22 @@ private struct ContentView: View {
             }
             Divider()
             HStack {
-                Picker("Отбор", selection: $mode) {
-                    Text("Без отметки «Оставить»").tag(CleanupMode.unmarked)
-                    Text("По оценке").tag(CleanupMode.rating)
+                Text("Отбор").fixedSize()
+                    .accessibilityHidden(true)
+                Menu {
+                    Picker("Отбор", selection: $mode) {
+                        ForEach(CleanupMode.allCases, id: \.self) { option in
+                            Text(option.title).tag(option)
+                        }
+                    }
+                    .pickerStyle(.inline)
+                } label: {
+                    Text(mode.title)
+                        .fixedSize()
                 }
                 .fixedSize()
+                .accessibilityLabel("Отбор")
+                .accessibilityValue(Text(mode.title))
                 if mode == .rating {
                     Picker("Не выше", selection: $threshold) {
                         ForEach(1...4, id: \.self) { Text("\($0) ★").tag($0) }
@@ -401,12 +426,14 @@ private enum ReviewSheet: Identifiable {
     case cleanup(CleanupPlan)
     case matches(MatchKind, MatchResult)
     case integrity(IntegrityResult)
+    case info(Photo)
 
     var id: String {
         switch self {
         case .cleanup: return "cleanup"
         case .matches(let kind, _): return kind.rawValue
         case .integrity: return "integrity"
+        case .info: return "info"
         }
     }
 }
@@ -510,6 +537,7 @@ struct PhotoPreview: View {
     var showsName = true
     var allowsZoom = false
     var onRotate: ((PhotoRotation) -> Void)? = nil
+    var onInfo: (() -> Void)? = nil
     var onResolution: ((String?) -> Void)? = nil
     @State private var image: CGImage?
     @State private var failed = false
@@ -519,7 +547,7 @@ struct PhotoPreview: View {
             Group {
                 if let image {
                     if allowsZoom {
-                        ZoomablePhoto(image: image, name: photo.name, onRotate: onRotate)
+                        ZoomablePhoto(image: image, name: photo.name, onRotate: onRotate, onInfo: onInfo)
                     } else {
                         Image(decorative: image, scale: 1, orientation: .up)
                             .resizable()
@@ -527,7 +555,11 @@ struct PhotoPreview: View {
                             .accessibilityLabel(photo.name)
                     }
                 } else if failed {
-                    Text("Не удалось показать фото").foregroundStyle(.secondary)
+                    VStack(spacing: 8) {
+                        Text("Не удалось показать фото").foregroundStyle(.secondary)
+                            .frame(maxHeight: .infinity)
+                        if let onInfo { PhotoInfoButton(action: onInfo) }
+                    }
                 } else {
                     ProgressView()
                 }
