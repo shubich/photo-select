@@ -164,11 +164,7 @@ private struct PhotoInfoSnapshot: Sendable {
         }
         let index = min(CGImageSourceGetPrimaryImageIndex(source), count - 1)
         if let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [String: Any] {
-            let tiff = properties[kCGImagePropertyTIFFDictionary as String] as? [String: Any]
-            if let model = (tiff?[kCGImagePropertyTIFFModel as String] as? String)?
-                .trimmingCharacters(in: .whitespacesAndNewlines), !model.isEmpty {
-                cameraModel = model
-            }
+            cameraModel = PhotoMetadata.cameraModel(in: properties)
             for (key, label) in [(kCGImagePropertyPixelWidth, "Ширина, px"),
                                  (kCGImagePropertyPixelHeight, "Высота, px"),
                                  (kCGImagePropertyColorModel, "Цветовая модель"),
@@ -178,6 +174,7 @@ private struct PhotoInfoSnapshot: Sendable {
                 if let value = properties[key as String] {
                     image.append(Field(name: label, value: Self.describe(value)))
                 }
+
             }
             let fields = properties.filter { !($0.value is [String: Any]) }
             if !fields.isEmpty {
@@ -217,5 +214,14 @@ private struct PhotoInfoSnapshot: Sendable {
         default:
             return String(describing: value)
         }
+    }
+}
+
+enum PhotoMetadata {
+    static func cameraModel(in properties: [String: Any]) -> String? {
+        let tiff = properties[kCGImagePropertyTIFFDictionary as String] as? [String: Any]
+        guard let model = (tiff?[kCGImagePropertyTIFFModel as String] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines), !model.isEmpty else { return nil }
+        return model
     }
 }

@@ -38,20 +38,7 @@ struct ZoomablePhoto: View {
             }
             if let onRotate {
                 Divider().frame(height: 16)
-                Button {
-                    onRotate(.left)
-                } label: {
-                    Image(systemName: "rotate.left")
-                }
-                .help("Повернуть исходный файл влево на 90°")
-                .accessibilityLabel("Повернуть снимок влево на 90°")
-                Button {
-                    onRotate(.right)
-                } label: {
-                    Image(systemName: "rotate.right")
-                }
-                .help("Повернуть исходный файл вправо на 90°")
-                .accessibilityLabel("Повернуть снимок вправо на 90°")
+                PhotoRotationButtons(onRotate: onRotate)
             }
             if let onInfo {
                 Divider().frame(height: 16)
@@ -64,6 +51,29 @@ struct ZoomablePhoto: View {
                 }
                 .help("На весь экран")
             }
+        }
+    }
+}
+
+struct PhotoRotationButtons: View {
+    let onRotate: (PhotoRotation) -> Void
+
+    var body: some View {
+        Group {
+            Button {
+                onRotate(.left)
+            } label: {
+                Image(systemName: "rotate.left")
+            }
+            .help("Повернуть исходный файл влево на 90°")
+            .accessibilityLabel("Повернуть снимок влево на 90°")
+            Button {
+                onRotate(.right)
+            } label: {
+                Image(systemName: "rotate.right")
+            }
+            .help("Повернуть исходный файл вправо на 90°")
+            .accessibilityLabel("Повернуть снимок вправо на 90°")
         }
     }
 }

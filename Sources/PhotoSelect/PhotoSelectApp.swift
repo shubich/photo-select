@@ -48,7 +48,7 @@ private struct ContentView: View {
     @State private var folder: URL?
     @State private var photos: [Photo] = []
     @State private var selection: URL?
-    @State private var previewResolution: (id: URL, text: String?)?
+    @State private var previewDetails: (id: URL, metadata: PhotoPreviewMetadata?)?
     @State private var previewRevision = 0
     @State private var isFullScreen = false
     @State private var fullScreenRequest: UUID?
@@ -66,10 +66,11 @@ private struct ContentView: View {
     private var candidates: [Photo] { activeRule.candidates(in: photos) }
     private var keptCount: Int { photos.filter(\.keep).count }
     private var busy: Bool { loading || cleaning || rotating || scanActivity != nil }
+    private var fullScreenIndex: Int? { isFullScreen && !loading && scanActivity == nil ? selectedIndex : nil }
 
     var body: some View {
         Group {
-            if isFullScreen, let index = selectedIndex, !busy {
+            if let index = fullScreenIndex {
                 fullScreenPreview(at: index)
             } else {
                 workspace
@@ -77,17 +78,15 @@ private struct ContentView: View {
         }
         .background(WindowFullScreen(isFullScreen: $isFullScreen, request: fullScreenRequest))
         .background(WindowKeyMonitor { key, isRepeat in
-            if isFullScreen, selectedIndex != nil, !busy, reviewSheet == nil, notice == nil {
-                switch key {
-                case NSLeftArrowFunctionKey: step(-1)
-                case NSRightArrowFunctionKey: step(1)
-                case 0x1B: // Escape
-                    if !isRepeat { toggleFullScreen() }
-                default: return false
-                }
-                return true
-            }
             switch key {
+            case NSLeftArrowFunctionKey, NSRightArrowFunctionKey:
+                guard fullScreenIndex != nil, reviewSheet == nil, notice == nil else { return false }
+                if !busy { step(key == NSLeftArrowFunctionKey ? -1 : 1) }
+                return true
+            case 0x1B: // Escape
+                guard isFullScreen, reviewSheet == nil, notice == nil else { return false }
+                if !isRepeat { toggleFullScreen() }
+                return true
             case NSBackspaceCharacter, NSDeleteCharacter, NSDeleteFunctionKey:
                 return !isRepeat && reviewSinglePhoto()
             default:
@@ -148,15 +147,45 @@ private struct ContentView: View {
 
     private func fullScreenPreview(at index: Int) -> some View {
         let photo = photos[index]
+        let camera = previewDetails?.id == photo.id
+            ? (previewDetails?.metadata?.cameraModel ?? "не указана")
+            : "—"
         return VStack(spacing: 0) {
-            PhotoPreview(photo: photo, maxPixels: 5120, showsName: false, allowsZoom: true, showsZoomControls: false)
-                .id(photo.id)
-                .id(previewRevision)
+            Group {
+                if rotating {
+                    ProgressView("Сохраняем поворот снимка…")
+                } else if cleaning {
+                    ProgressView("Переносим фото в Корзину…")
+                } else {
+                    PhotoPreview(
+                        photo: photo, maxPixels: 5120, showsName: false, allowsZoom: true, showsZoomControls: false,
+                        onDetails: { previewDetails = (photo.id, $0) }
+                    )
+                    .id(photo.id)
+                    .id(previewRevision)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             HStack {
-                navigationButton(-1)
-                navigationButton(1)
-                Text("\(index + 1) / \(photos.count)").monospacedDigit()
+                Group {
+                    navigationButton(-1)
+                    navigationButton(1)
+                }
+                .disabled(busy)
+                Text("\(index + 1) / \(photos.count)").monospacedDigit().fixedSize()
+                Text(photo.name)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(photo.name)
+                Text("Камера: \(camera)")
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .help("Камера: \(camera)")
                 Spacer()
+                PhotoRotationButtons(onRotate: rotateSelectedPhoto)
+                    .disabled(busy)
+                deleteButton
+                    .disabled(busy)
                 Button(action: toggleFullScreen) {
                     Label("Выйти из полноэкранного режима", systemImage: "arrow.down.right.and.arrow.up.left")
                         .labelStyle(.iconOnly)
@@ -217,7 +246,7 @@ private struct ContentView: View {
                 onRotate: rotateSelectedPhoto,
                 onInfo: { reviewSheet = .info(photo) },
                 onFullScreen: toggleFullScreen,
-                onResolution: { previewResolution = (photo.id, $0) }
+                onDetails: { previewDetails = (photo.id, $0) }
             )
             .id(photo.id)
             .id(previewRevision)
@@ -239,15 +268,7 @@ private struct ContentView: View {
                     photoDetails(photos[index])
                 }
                 Spacer()
-                Button(role: .destructive) {
-                    _ = reviewSinglePhoto()
-                } label: {
-                    Label("Удалить", systemImage: "trash")
-                        .labelStyle(.titleAndIcon)
-                }
-                .help("Переместить текущий снимок в Корзину (Delete / Backspace)")
-                .accessibilityLabel("Переместить текущий снимок в Корзину")
-                .disabled(selectedIndex == nil)
+                deleteButton
                 Button {
                     if let index = selectedIndex { photos[index].keep.toggle() }
                 } label: {
@@ -322,6 +343,18 @@ private struct ContentView: View {
         .disabled(photos.isEmpty || selectedIndex == (previous ? 0 : photos.count - 1))
     }
 
+    private var deleteButton: some View {
+        Button(role: .destructive) {
+            _ = reviewSinglePhoto()
+        } label: {
+            Label("Удалить", systemImage: "trash")
+                .labelStyle(.titleAndIcon)
+        }
+        .help("Переместить текущий снимок в Корзину (Delete / Backspace)")
+        .accessibilityLabel("Переместить текущий снимок в Корзину")
+        .disabled(selectedIndex == nil)
+    }
+
     private func photoDetails(_ photo: Photo) -> some View {
         HStack(spacing: 6) {
             Text(photo.name)
@@ -336,7 +369,7 @@ private struct ContentView: View {
                 Text(bytes > 0 && megabytes < 0.01 ? "< \(amount) МБ" : "\(amount) МБ")
                     .fixedSize()
             }
-            if previewResolution?.id == photo.id, let resolution = previewResolution?.text {
+            if previewDetails?.id == photo.id, let resolution = previewDetails?.metadata?.resolution {
                 Text(resolution).fixedSize()
             }
         }
@@ -372,6 +405,7 @@ private struct ContentView: View {
                 let loaded = try await Task.detached(priority: .userInitiated) { try PhotoFolder.load(url) }.value
                 photos = loaded
                 folder = url
+                previewDetails = nil
                 selection = loaded.first?.id
             } catch {
                 notice = Notice(title: "Не удалось открыть папку", message: error.localizedDescription)
@@ -401,7 +435,7 @@ private struct ContentView: View {
                 photos[index] = try await Task.detached(priority: .userInitiated) {
                     try photo.rotate(direction)
                 }.value
-                previewResolution = nil
+                previewDetails = nil
                 previewRevision += 1
             } catch {
                 notice = Notice(title: "Не удалось повернуть снимок", message: error.localizedDescription)
@@ -595,7 +629,7 @@ struct PhotoPreview: View {
     var onRotate: ((PhotoRotation) -> Void)? = nil
     var onInfo: (() -> Void)? = nil
     var onFullScreen: (() -> Void)? = nil
-    var onResolution: ((String?) -> Void)? = nil
+    var onDetails: ((PhotoPreviewMetadata?) -> Void)? = nil
     @State private var image: CGImage?
     @State private var failed = false
 
@@ -629,8 +663,8 @@ struct PhotoPreview: View {
         .task {
             let url = photo.url
             let maxPixels = maxPixels
-            let readsResolution = onResolution != nil
-            let result = await Task.detached(priority: .userInitiated) { () -> (image: CGImage?, resolution: String?) in
+            let readsDetails = onDetails != nil
+            let result = await Task.detached(priority: .userInitiated) { () -> (image: CGImage?, metadata: PhotoPreviewMetadata?) in
                 guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return (nil, nil) }
                 let options: [CFString: Any] = [
                     kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -638,21 +672,34 @@ struct PhotoPreview: View {
                     kCGImageSourceThumbnailMaxPixelSize: maxPixels,
                     kCGImageSourceShouldCacheImmediately: true,
                 ]
-                let resolution = readsResolution ? Self.resolution(of: source) : nil
-                return (CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary), resolution)
+                let metadata = readsDetails ? PhotoPreviewMetadata(source: source) : nil
+                return (CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary), metadata)
             }.value
             guard !Task.isCancelled else { return }
             image = result.image
             failed = result.image == nil
-            onResolution?(result.resolution)
+            onDetails?(result.metadata)
         }
     }
+}
 
-    nonisolated private static func resolution(of source: CGImageSource) -> String? {
-        let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
-        guard let width = properties?[kCGImagePropertyPixelWidth] as? Int, width > 0,
-              let height = properties?[kCGImagePropertyPixelHeight] as? Int, height > 0 else { return nil }
-        let orientation = (properties?[kCGImagePropertyOrientation] as? UInt32)
+struct PhotoPreviewMetadata: Sendable {
+    let resolution: String?
+    let cameraModel: String?
+
+    init?(source: CGImageSource) {
+        guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any] else { return nil }
+        resolution = Self.resolution(in: properties)
+        let primaryIndex = CGImageSourceGetPrimaryImageIndex(source)
+        let primary = primaryIndex == 0 ? properties
+            : CGImageSourceCopyPropertiesAtIndex(source, primaryIndex, nil) as? [String: Any]
+        cameraModel = primary.flatMap(PhotoMetadata.cameraModel(in:))
+    }
+
+    private static func resolution(in properties: [String: Any]) -> String? {
+        guard let width = properties[kCGImagePropertyPixelWidth as String] as? Int, width > 0,
+              let height = properties[kCGImagePropertyPixelHeight as String] as? Int, height > 0 else { return nil }
+        let orientation = (properties[kCGImagePropertyOrientation as String] as? UInt32)
             .flatMap(CGImagePropertyOrientation.init(rawValue:))
         switch orientation {
         case .left, .leftMirrored, .right, .rightMirrored:
