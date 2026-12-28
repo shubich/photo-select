@@ -317,6 +317,7 @@ private struct ContentView: View {
                 favoriteButton: favoriteButton(for: photo),
                 onRotate: rotateSelectedPhoto,
                 onInfo: { reviewSheet = .info(photo) },
+                onRevealInFinder: { revealInFinder(photo) },
                 onFullScreen: toggleFullScreen,
                 onDetails: { previewDetails = (photo.id, $0) }
             )
@@ -455,6 +456,14 @@ private struct ContentView: View {
         guard paths != favoritePaths else { return }
         favoritePaths = paths
         UserDefaults.standard.set(paths.sorted(), forKey: Self.favoritePathsKey)
+    }
+
+    private func revealInFinder(_ photo: Photo) {
+        guard NSWorkspace.shared.selectFile(photo.url.path, inFileViewerRootedAtPath: "") else {
+            notice = Notice(title: "Не удалось показать фото в Finder",
+                            message: "Проверьте, что файл «\(photo.name)» всё ещё доступен.")
+            return
+        }
     }
 
     private func photoDetails(_ photo: Photo) -> some View {
@@ -746,6 +755,7 @@ struct PhotoPreview: View {
     var favoriteButton: PhotoFavoriteButton? = nil
     var onRotate: ((PhotoRotation) -> Void)? = nil
     var onInfo: (() -> Void)? = nil
+    var onRevealInFinder: (() -> Void)? = nil
     var onFullScreen: (() -> Void)? = nil
     var onDetails: ((PhotoPreviewMetadata?) -> Void)? = nil
     @State private var image: CGImage?
@@ -758,7 +768,7 @@ struct PhotoPreview: View {
                     if allowsZoom {
                         ZoomablePhoto(image: image, name: photo.name, showsControls: showsZoomControls,
                                       favoriteButton: favoriteButton, onRotate: onRotate,
-                                      onInfo: onInfo, onFullScreen: onFullScreen)
+                                      onInfo: onInfo, onRevealInFinder: onRevealInFinder, onFullScreen: onFullScreen)
                     } else {
                         Image(decorative: image, scale: 1, orientation: .up)
                             .resizable()
@@ -769,10 +779,11 @@ struct PhotoPreview: View {
                     VStack(spacing: 8) {
                         Text("Не удалось показать фото").foregroundStyle(.secondary)
                             .frame(maxHeight: .infinity)
-                        if favoriteButton != nil || onInfo != nil {
+                        if favoriteButton != nil || onInfo != nil || onRevealInFinder != nil {
                             HStack {
                                 if let favoriteButton { favoriteButton }
                                 if let onInfo { PhotoInfoButton(action: onInfo) }
+                                if let onRevealInFinder { PhotoFinderButton(action: onRevealInFinder) }
                             }
                         }
                     }

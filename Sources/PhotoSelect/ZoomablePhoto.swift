@@ -9,6 +9,7 @@ struct ZoomablePhoto: View {
     var favoriteButton: PhotoFavoriteButton? = nil
     var onRotate: ((PhotoRotation) -> Void)? = nil
     var onInfo: (() -> Void)? = nil
+    var onRevealInFinder: (() -> Void)? = nil
     var onFullScreen: (() -> Void)? = nil
     @State private var request: ZoomRequest?
 
@@ -48,6 +49,9 @@ struct ZoomablePhoto: View {
                 Divider().frame(height: 16)
                 PhotoInfoButton(action: onInfo)
             }
+            if let onRevealInFinder {
+                PhotoFinderButton(action: onRevealInFinder)
+            }
             if let onFullScreen {
                 Button(action: onFullScreen) {
                     Label("На весь экран", systemImage: "arrow.up.left.and.arrow.down.right")
@@ -56,6 +60,18 @@ struct ZoomablePhoto: View {
                 .help("На весь экран")
             }
         }
+    }
+}
+
+struct PhotoFinderButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Label("Показать в Finder", systemImage: "folder")
+                .labelStyle(.iconOnly)
+        }
+        .help("Показать в Finder")
     }
 }
 
