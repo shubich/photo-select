@@ -23,45 +23,6 @@ struct MatchReview: View {
         content.interactiveDismissDisabled(cleaningGroup)
     }
 
-    private struct PreviewArrowKeys: NSViewRepresentable {
-        let step: (Int) -> Void
-
-        func makeNSView(context: Context) -> MonitorView { MonitorView() }
-
-        func updateNSView(_ view: MonitorView, context: Context) { view.step = step }
-
-        static func dismantleNSView(_ view: MonitorView, coordinator: ()) { view.stopMonitoring() }
-
-        final class MonitorView: NSView {
-            var step: ((Int) -> Void)?
-            private var monitor: Any?
-
-            override func viewDidMoveToWindow() {
-                super.viewDidMoveToWindow()
-                stopMonitoring()
-                guard window != nil else { return }
-                // Intercept before the zoom scroll view can handle unmodified arrows.
-                monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-                    guard let self, let window = self.window, event.window === window,
-                          let step = self.step,
-                          event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
-                          let key = event.charactersIgnoringModifiers?.unicodeScalars.first else { return event }
-                    switch Int(key.value) {
-                    case NSLeftArrowFunctionKey: step(-1)
-                    case NSRightArrowFunctionKey: step(1)
-                    default: return event
-                    }
-                    return nil
-                }
-            }
-
-            func stopMonitoring() {
-                if let monitor { NSEvent.removeMonitor(monitor) }
-                monitor = nil
-            }
-        }
-    }
-
     @ViewBuilder private var content: some View {
         if cleaningGroup {
             ProgressView("Переносим снимки группы в Корзину…")
@@ -123,7 +84,14 @@ struct MatchReview: View {
         }
         .padding(20)
         .frame(width: 760, height: 550)
-        .background(PreviewArrowKeys { stepPreview(by: $0, count: group.photos.count) })
+        .background(WindowKeyMonitor { key, _ in
+            switch key {
+            case NSLeftArrowFunctionKey: stepPreview(by: -1, count: group.photos.count)
+            case NSRightArrowFunctionKey: stepPreview(by: 1, count: group.photos.count)
+            default: return false
+            }
+            return true
+        })
     }
 
     private func stepPreview(by offset: Int, count: Int) {

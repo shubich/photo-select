@@ -86,6 +86,14 @@ private struct ContentView: View {
                 controls.padding()
             }
         }
+        .background(WindowKeyMonitor { key, isRepeat in
+            switch key {
+            case NSBackspaceCharacter, NSDeleteCharacter, NSDeleteFunctionKey:
+                return !isRepeat && reviewSinglePhoto()
+            default:
+                return false
+            }
+        })
         .sheet(item: $reviewSheet) { sheet in
             switch sheet {
             case .cleanup(let plan):
@@ -170,14 +178,12 @@ private struct ContentView: View {
                 }
                 Spacer()
                 Button(role: .destructive) {
-                    if let index = selectedIndex {
-                        reviewSheet = .cleanup(CleanupPlan(singlePhoto: photos[index]))
-                    }
+                    _ = reviewSinglePhoto()
                 } label: {
                     Label("Удалить", systemImage: "trash")
                         .labelStyle(.titleAndIcon)
                 }
-                .help("Переместить текущий снимок в Корзину")
+                .help("Переместить текущий снимок в Корзину (Delete / Backspace)")
                 .accessibilityLabel("Переместить текущий снимок в Корзину")
                 .disabled(selectedIndex == nil)
                 Button {
@@ -294,6 +300,12 @@ private struct ContentView: View {
         reviewSheet = .cleanup(CleanupPlan(photos: batch, rule: activeRule))
     }
 
+    private func reviewSinglePhoto() -> Bool {
+        guard !busy, reviewSheet == nil, notice == nil, let index = selectedIndex else { return false }
+        reviewSheet = .cleanup(CleanupPlan(singlePhoto: photos[index]))
+        return true
+    }
+
     private func scan(_ kind: MatchKind) {
         let snapshot = photos
         runScan("Ищем совпадения…") {
@@ -334,7 +346,7 @@ private struct ContentView: View {
             let result = await clean(plan)
             if !result.failures.isEmpty {
                 notice = Notice(title: "Не все фото удалось переместить", message: result.failureMessage)
-            } else if plan.showsSuccessNotice {
+            } else if !plan.isSinglePhoto {
                 notice = Notice(title: "Фото в Корзине", message: "Перемещено: \(result.moved.count).")
             }
         }
@@ -379,7 +391,7 @@ private enum ReviewSheet: Identifiable {
 struct CleanupPlan: Sendable {
     let batches: [TrashBatch]
     let explanation: String
-    private(set) var showsSuccessNotice = true
+    private(set) var isSinglePhoto = false
     var photos: [Photo] { batches.flatMap(\.photos) }
 
     init(photos: [Photo], rule: CleanupRule) {
@@ -394,7 +406,7 @@ struct CleanupPlan: Sendable {
 
     init(singlePhoto photo: Photo) {
         batches = [TrashBatch(photos: [photo])]
-        showsSuccessNotice = false
+        isSinglePhoto = true
         explanation = photo.keep
             ? "Снимок отмечен «Оставить». При подтверждении в Корзину попадёт только этот снимок."
             : "В Корзину попадёт только текущий снимок."
@@ -449,7 +461,13 @@ struct CleanupSheet: View {
             HStack {
                 Spacer()
                 Button(cancelTitle, action: onCancel).keyboardShortcut(.cancelAction)
-                Button("В Корзину", role: .destructive, action: onConfirm)
+                if plan.isSinglePhoto {
+                    Button("В Корзину", role: .destructive, action: onConfirm)
+                        .buttonStyle(.borderedProminent)
+                        .keyboardShortcut(.defaultAction)
+                } else {
+                    Button("В Корзину", role: .destructive, action: onConfirm)
+                }
             }
         }
         .padding(20)
