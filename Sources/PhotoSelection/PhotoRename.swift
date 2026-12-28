@@ -17,7 +17,7 @@ public struct PhotoRenameFolder: Sendable {
 
     public init(folder: URL, photos: [Photo]) throws {
         let names = try FileManager.default.contentsOfDirectory(atPath: folder.path)
-        occupiedNames = Set((names + photos.map(\.name)).map(Self.nameKey))
+        occupiedNames = Set((names + photos.map(\.name)).map(PhotoFilename.key))
         let dateFormat = Date.ISO8601FormatStyle(timeZone: .gmt)
             .year().month().day().dateSeparator(.dash)
         items = try photos.map { photo in
@@ -64,39 +64,27 @@ public struct PhotoRenameFolder: Sendable {
 
     private static func availableName(stem: String, extensionSuffix: String, original: String,
                                       occupied: inout Set<String>, nextSuffix: inout [String: Int]) -> String? {
-        guard let base = filename(stem: stem, suffix: "", extensionSuffix: extensionSuffix) else { return nil }
+        guard let base = PhotoFilename.make(stem: stem, suffix: "", extensionSuffix: extensionSuffix) else { return nil }
         if base == original { return nil }
-        let key = nameKey(base)
+        let key = PhotoFilename.key(base)
         if occupied.insert(key).inserted { return base }
 
         let originalStem = original.dropLast(extensionSuffix.count)
         if let underscore = originalStem.lastIndex(of: "_"),
            let number = Int(originalStem[originalStem.index(after: underscore)...]), number >= 2,
-           filename(stem: stem, suffix: "_\(number)", extensionSuffix: extensionSuffix) == original {
+           PhotoFilename.make(stem: stem, suffix: "_\(number)", extensionSuffix: extensionSuffix) == original {
             return nil
         }
 
         var number = nextSuffix[key] ?? 2
-        while let candidate = filename(stem: stem, suffix: "_\(number)", extensionSuffix: extensionSuffix) {
+        while let candidate = PhotoFilename.make(stem: stem, suffix: "_\(number)", extensionSuffix: extensionSuffix) {
             number += 1
-            if occupied.insert(nameKey(candidate)).inserted {
+            if occupied.insert(PhotoFilename.key(candidate)).inserted {
                 nextSuffix[key] = number
                 return candidate
             }
         }
         return nil
-    }
-
-    private static func filename(stem: String, suffix: String, extensionSuffix: String) -> String? {
-        guard !stem.isEmpty else { return nil }
-        var remaining = 255 - suffix.utf8.count - extensionSuffix.utf8.count
-        if stem.utf8.count <= remaining { return stem + suffix + extensionSuffix }
-        let prefix = stem.prefix { character in
-            remaining -= String(character).utf8.count
-            return remaining >= 0
-        }
-        guard !prefix.isEmpty else { return nil }
-        return prefix + suffix + extensionSuffix
     }
 
     private static func cleanPart(_ value: String) -> String? {
@@ -105,11 +93,6 @@ public struct PhotoRenameFolder: Sendable {
             .trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ".")))
             .precomposedStringWithCanonicalMapping
         return trimmed.isEmpty ? nil : trimmed
-    }
-
-    private static func nameKey(_ name: String) -> String {
-        name.precomposedStringWithCanonicalMapping
-            .folding(options: .caseInsensitive, locale: Locale(identifier: "en_US_POSIX"))
     }
 }
 

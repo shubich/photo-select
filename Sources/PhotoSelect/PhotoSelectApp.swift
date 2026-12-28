@@ -66,6 +66,7 @@ private struct ContentView: View {
     @State private var cleaning = false
     @State private var rotating = false
     @State private var renaming = false
+    @State private var converting = false
     @State private var scanActivity: ScanActivity?
 
     private var selectedIndex: Int? { photos.firstIndex { $0.id == selection } }
@@ -74,7 +75,7 @@ private struct ContentView: View {
     private var activeRule: CleanupRule { mode == .unmarked ? .unmarked : .ratedAtMost(threshold) }
     private var candidates: [Photo] { activeRule.candidates(in: photos) }
     private var keptCount: Int { photos.filter(\.keep).count }
-    private var busy: Bool { loading || cleaning || rotating || renaming || scanActivity != nil }
+    private var busy: Bool { loading || cleaning || rotating || renaming || converting || scanActivity != nil }
     private var fullScreenIndex: Int? { isFullScreen && !loading && scanActivity == nil ? selectedIndex : nil }
 
     var body: some View {
@@ -116,6 +117,10 @@ private struct ContentView: View {
                 PhotoInfo(photo: photo, onClose: { reviewSheet = nil })
             case .rename(let folder):
                 PhotoRenameSheet(folder: folder, onConfirm: confirmRename, onCancel: { reviewSheet = nil })
+            case .convert(let conversion):
+                HEICConversionSheet(conversion: conversion,
+                                    onConfirm: { confirmConversion(conversion, keepingOriginals: $0) },
+                                    onCancel: { reviewSheet = nil })
             }
         }
         .alert(item: $notice) { notice in
@@ -240,6 +245,8 @@ private struct ContentView: View {
                 .fixedSize(horizontal: true, vertical: false)
                 Menu("Действия…") {
                     Button("Переименовать файлы…", action: prepareRename)
+                    Button("Конвертировать HEIC в JPEG…") { prepareConversion() }
+                        .disabled(!photos.contains(where: HEICConversion.supports))
                 }
                 .controlSize(.small)
                 .fixedSize()
@@ -295,6 +302,8 @@ private struct ContentView: View {
                                 .accessibilityLabel("Оценка: \(rating) из 5")
                         }
                     }
+                    .contentShape(Rectangle())
+                    .contextMenu { photoContextMenu(photo) }
                     .tag(photo.id)
                     .id(photo.id)
                 }
@@ -309,6 +318,34 @@ private struct ContentView: View {
         }
     }
 
+    @ViewBuilder private func photoContextMenu(_ photo: Photo) -> some View {
+        Button {
+            reviewSheet = .info(photo)
+        } label: {
+            Label("Информация о файле", systemImage: "info.circle")
+        }
+        Button {
+            revealInFinder(photo)
+        } label: {
+            Label("Показать в Finder", systemImage: "folder")
+        }
+        let isFavorite = favoritePaths.contains(photo.url.path)
+        Button {
+            toggleFavorite(photo)
+        } label: {
+            Label(isFavorite ? "Убрать из избранного" : "Добавить в избранное",
+                  systemImage: isFavorite ? "star.fill" : "star")
+        }
+        if HEICConversion.supports(photo) {
+            Divider()
+            Button {
+                prepareConversion(only: photo.id)
+            } label: {
+                Label("Конвертировать в JPEG…", systemImage: "photo")
+            }
+        }
+    }
+
     @ViewBuilder private var preview: some View {
         if let scanActivity {
             VStack(spacing: 12) {
@@ -319,6 +356,8 @@ private struct ContentView: View {
             ProgressView("Сохраняем поворот снимка…")
         } else if renaming {
             ProgressView("Переименовываем снимки…")
+        } else if converting {
+            ProgressView("Конвертируем снимки в JPEG…")
         } else if busy {
             ProgressView(loading ? "Открываем папку…" : "Переносим фото в Корзину…")
         } else if let index = selectedIndex {
@@ -451,16 +490,18 @@ private struct ContentView: View {
     }
 
     private func favoriteButton(for photo: Photo) -> PhotoFavoriteButton {
-        let path = photo.url.path
-        return PhotoFavoriteButton(isFavorite: favoritePaths.contains(path)) {
-            let previousIndex = browsePhotos.firstIndex { $0.id == selection } ?? 0
-            var updated = favoritePaths
-            if updated.remove(path) == nil {
-                updated.insert(path)
-            }
-            saveFavorites(updated)
-            restoreBrowseSelection(at: previousIndex)
+        PhotoFavoriteButton(isFavorite: favoritePaths.contains(photo.url.path)) {
+            toggleFavorite(photo)
         }
+    }
+
+    private func toggleFavorite(_ photo: Photo) {
+        let path = photo.url.path
+        let previousIndex = browsePhotos.firstIndex { $0.id == selection } ?? 0
+        var updated = favoritePaths
+        if updated.remove(path) == nil { updated.insert(path) }
+        saveFavorites(updated)
+        restoreBrowseSelection(at: previousIndex)
     }
 
     private func saveFavorites(_ paths: Set<String>) {
@@ -610,33 +651,72 @@ private struct ContentView: View {
             defer { renaming = false }
             let result = await Task.detached(priority: .userInitiated) { plan.apply() }.value
             if !result.renamed.isEmpty {
-                var updatedFavorites = favoritePaths
-                for (old, new) in result.renamed {
-                    updatedFavorites.remove(old.path)
-                    if favoritePaths.contains(old.path) {
-                        updatedFavorites.insert(new.url.path)
-                    } else {
-                        updatedFavorites.remove(new.url.path)
-                    }
-                }
-                saveFavorites(updatedFavorites)
                 photos = photos.map { result.renamed[$0.id] ?? $0 }
                     .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-                if let selection, let renamed = result.renamed[selection] {
-                    self.selection = renamed.id
-                }
+                remapFavoritesAndSelection(result.renamed.mapValues(\.id))
                 previewDetails = nil
                 previewRevision += 1
             }
-            let count = "Переименовано: \(result.renamed.count)."
-            if result.failures.isEmpty {
-                notice = Notice(title: "Переименование завершено", message: count)
+            reportBatch(summary: "Переименовано: \(result.renamed.count).", failures: result.failures,
+                        successTitle: "Переименование завершено", failureTitle: "Не все фото удалось переименовать")
+        }
+    }
+
+    private func remapFavoritesAndSelection(_ replacements: [URL: URL]) {
+        var updatedFavorites = favoritePaths
+        for (old, new) in replacements {
+            updatedFavorites.remove(old.path)
+            if favoritePaths.contains(old.path) {
+                updatedFavorites.insert(new.path)
             } else {
-                let remainder = result.failures.count - 5
-                var lines = [count] + Array(result.failures.prefix(5))
-                if remainder > 0 { lines.append("Ещё ошибок: \(remainder).") }
-                notice = Notice(title: "Не все фото удалось переименовать", message: lines.joined(separator: "\n"))
+                updatedFavorites.remove(new.path)
             }
+        }
+        saveFavorites(updatedFavorites)
+        if let selection, let replacement = replacements[selection] {
+            self.selection = replacement
+            previewDetails = nil
+        }
+    }
+
+    private func prepareConversion(only photoID: URL? = nil) {
+        guard !busy, let folder else { return }
+        let conversion = HEICConversion(folder: folder, photos: photos, only: photoID)
+        guard conversion.count > 0 else { return }
+        reviewSheet = .convert(conversion)
+    }
+
+    private func confirmConversion(_ conversion: HEICConversion, keepingOriginals: Bool) {
+        reviewSheet = nil
+        converting = true
+        Task {
+            defer { converting = false }
+            do {
+                let result = try await Task.detached(priority: .userInitiated) {
+                    try conversion.apply(keepingOriginals: keepingOriginals)
+                }.value
+                photos.removeAll { result.replacements[$0.id] != nil }
+                photos.append(contentsOf: result.copies)
+                photos.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+                remapFavoritesAndSelection(result.replacements)
+                var summary = "Создано копий JPEG: \(result.copies.count)."
+                if !keepingOriginals { summary += " Оригиналов в Корзине: \(result.replacements.count)." }
+                reportBatch(summary: summary, failures: result.failures,
+                            successTitle: "Конвертация завершена", failureTitle: "При конвертации возникли ошибки")
+            } catch {
+                notice = Notice(title: "Не удалось начать конвертацию", message: error.localizedDescription)
+            }
+        }
+    }
+
+    private func reportBatch(summary: String, failures: [String], successTitle: String, failureTitle: String) {
+        if failures.isEmpty {
+            notice = Notice(title: successTitle, message: summary)
+        } else {
+            let remainder = failures.count - 5
+            var lines = [summary] + Array(failures.prefix(5))
+            if remainder > 0 { lines.append("Ещё ошибок: \(remainder).") }
+            notice = Notice(title: failureTitle, message: lines.joined(separator: "\n"))
         }
     }
 
@@ -700,6 +780,7 @@ private enum ReviewSheet: Identifiable {
     case integrity(IntegrityResult)
     case info(Photo)
     case rename(PhotoRenameFolder)
+    case convert(HEICConversion)
 
     var id: String {
         switch self {
@@ -708,6 +789,7 @@ private enum ReviewSheet: Identifiable {
         case .integrity: return "integrity"
         case .info: return "info"
         case .rename: return "rename"
+        case .convert: return "convert"
         }
     }
 }

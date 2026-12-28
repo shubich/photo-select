@@ -129,6 +129,97 @@ final class PhotoSelectionTests: XCTestCase {
         }
     }
 
+    func testHEICConversionKeepsOriginalAndCreatesJPEGWithoutOverwriting() throws {
+        try withFolder { folder in
+            let timestamp = "2025:01:02 03:04:05"
+            let original = try makeImage("photo.HEIC", in: folder, offset: 0, type: .heic, properties: [
+                kCGImagePropertyOrientation: CGImagePropertyOrientation.right.rawValue,
+                kCGImagePropertyExifDictionary: [kCGImagePropertyExifDateTimeOriginal: timestamp],
+            ])
+            let existing = try makeFile("photo.JPG", in: folder)
+            let before = try Data(contentsOf: original)
+            let occupied = try Data(contentsOf: existing)
+            let photos = try [original, existing].map(Photo.init(url:))
+
+            let conversion = HEICConversion(folder: folder, photos: photos)
+            XCTAssertEqual(conversion.count, 1)
+            let result = try conversion.apply()
+            XCTAssertTrue(result.failures.isEmpty, result.failures.joined(separator: "\n"))
+            XCTAssertEqual(result.copies.map(\.name), ["photo_2.jpg"])
+            let copy = try XCTUnwrap(result.copies.first)
+            let source = try XCTUnwrap(CGImageSourceCreateWithURL(copy.url as CFURL, nil))
+            XCTAssertEqual(CGImageSourceGetType(source) as String?, UTType.jpeg.identifier)
+            XCTAssertNotNil(CGImageSourceCreateImageAtIndex(source, 0, nil))
+            let properties = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
+            XCTAssertEqual(properties[kCGImagePropertyOrientation] as? UInt32, CGImagePropertyOrientation.right.rawValue)
+            let exif = properties[kCGImagePropertyExifDictionary] as? [CFString: Any]
+            XCTAssertEqual(exif?[kCGImagePropertyExifDateTimeOriginal] as? String, timestamp)
+            XCTAssertEqual(try Data(contentsOf: original), before)
+            XCTAssertEqual(try Data(contentsOf: existing), occupied)
+            XCTAssertEqual(Set(try FileManager.default.contentsOfDirectory(atPath: folder.path)),
+                           ["photo.HEIC", "photo.JPG", "photo_2.jpg"])
+        }
+    }
+
+    func testHEICConversionReportsInvalidFileWithoutCreatingAJPEG() throws {
+        try withFolder { folder in
+            let invalid = try makeImage("wrong.heic", in: folder, offset: 0, type: .png)
+            let photo = try Photo(url: invalid)
+            let result = try HEICConversion(folder: folder, photos: [photo]).apply(keepingOriginals: false) { _ in
+                XCTFail("A failed conversion must not move the original to Trash")
+            }
+            XCTAssertEqual(result.failures.count, 1)
+            XCTAssertTrue(result.copies.isEmpty)
+            XCTAssertTrue(result.replacements.isEmpty)
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), ["wrong.heic"])
+        }
+    }
+
+    func testSingleHEICConversionPublishesJPEGBeforeTrashingOnlySelectedOriginal() throws {
+        try withFolder { folder in
+            let other = try makeImage("other.heic", in: folder, offset: 0, type: .heic)
+            let selected = try makeImage("selected.heic", in: folder, offset: 5, type: .heic)
+            var photo = try Photo(url: selected)
+            photo.keep = true
+            photo.rating = 4
+            let snapshot = [try Photo(url: other), photo]
+            let conversion = HEICConversion(folder: folder, photos: snapshot, only: selected)
+            let target = folder.appendingPathComponent("selected.jpg")
+            let trashed = folder.appendingPathComponent(".trashed.heic")
+
+            let result = try conversion.apply(keepingOriginals: false) { original in
+                XCTAssertEqual(original.id, selected)
+                let jpeg = try XCTUnwrap(CGImageSourceCreateWithURL(target as CFURL, nil))
+                XCTAssertNotNil(CGImageSourceCreateImageAtIndex(jpeg, 0, nil))
+                try FileManager.default.moveItem(at: original.url, to: trashed)
+            }
+
+            XCTAssertTrue(result.failures.isEmpty, result.failures.joined(separator: "\n"))
+            XCTAssertEqual(result.replacements, [selected: target])
+            let copy = try XCTUnwrap(result.copies.first)
+            XCTAssertTrue(copy.keep)
+            XCTAssertEqual(copy.rating, 4)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: other.path))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: selected.path))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent("other.jpg").path))
+        }
+    }
+
+    func testHEICConversionReportsTrashFailureAndKeepsBothFiles() throws {
+        try withFolder { folder in
+            let source = try makeImage("photo.heic", in: folder, offset: 0, type: .heic)
+            let photo = try Photo(url: source)
+
+            let result = try HEICConversion(folder: folder, photos: [photo]).apply(keepingOriginals: false) { _ in
+                throw CocoaError(.fileWriteNoPermission)
+            }
+            XCTAssertTrue(result.replacements.isEmpty)
+            XCTAssertEqual(result.failures.count, 1)
+            XCTAssertEqual(result.copies.map(\.name), ["photo.jpg"])
+            XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
+        }
+    }
+
     func testChangedFileIsNotMovedToTrash() throws {
         try withFolder { folder in
             let url = try makeFile("photo.jpg", in: folder)
