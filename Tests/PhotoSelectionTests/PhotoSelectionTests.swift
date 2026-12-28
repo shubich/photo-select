@@ -232,6 +232,115 @@ final class PhotoSelectionTests: XCTestCase {
         }
     }
 
+    func testResizeUsesDisplayedOrientationAndDoesNotOverwriteOriginalOrExistingCopy() throws {
+        try withFolder { folder in
+            let date = "2025:01:02 03:04:05"
+            let url = try makeImage("photo.jpg", in: folder, offset: 0, type: .jpeg, width: 256, height: 128,
+                                    properties: [
+                                        kCGImagePropertyOrientation: CGImagePropertyOrientation.right.rawValue,
+                                        kCGImagePropertyExifDictionary: [kCGImagePropertyExifDateTimeOriginal: date],
+                                    ])
+            let existing = folder.appendingPathComponent("PHOTO_55X110.JPG")
+            let contents = Data("existing".utf8)
+            try contents.write(to: existing)
+            let originalBytes = try Data(contentsOf: url)
+            let resize = try PhotoResize(photo: Photo(url: url))
+            XCTAssertEqual(resize.original.width, 128)
+            XCTAssertEqual(resize.original.height, 256)
+            XCTAssertEqual(resize.targetSize(pixels: 55, along: .width), resize.targetSize(pixels: 110, along: .height))
+
+            let copy = try resize.apply(.custom(pixels: 110, axis: .height)).copy
+            XCTAssertEqual(copy.name, "photo_55x110_2.jpg")
+            let source = try XCTUnwrap(CGImageSourceCreateWithURL(copy.url as CFURL, nil))
+            let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+            XCTAssertEqual(image.width, 55)
+            XCTAssertEqual(image.height, 110)
+            let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+            XCTAssertEqual(properties?[kCGImagePropertyOrientation] as? UInt32 ?? 1, 1)
+            let exif = properties?[kCGImagePropertyExifDictionary] as? [CFString: Any]
+            XCTAssertEqual(exif?[kCGImagePropertyExifDateTimeOriginal] as? String, date)
+            XCTAssertEqual(try Data(contentsOf: url), originalBytes)
+            XCTAssertEqual(try Data(contentsOf: existing), contents)
+        }
+    }
+
+    func testResizeKeepsFormatAndWritesExactPixelDimensions() throws {
+        try withFolder { folder in
+            for (type, ext) in [(UTType.png, "png"), (.heic, "heic"), (.tiff, "tiff")] {
+                let url = try makeImage("original.\(ext)", in: folder, offset: 0, type: type, width: 256, height: 128)
+                let resize = try PhotoResize(photo: Photo(url: url))
+                let copy = try resize.apply(.custom(pixels: 321, axis: .width)).copy
+                let source = try XCTUnwrap(CGImageSourceCreateWithURL(copy.url as CFURL, nil))
+                XCTAssertEqual(CGImageSourceGetType(source) as String?, type.identifier)
+                let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+                XCTAssertEqual(image.width, 321)
+                XCTAssertEqual(image.height, 161)
+            }
+        }
+    }
+
+    func testResizeDoesNotWriteCopiesForInvalidSizesOrChangedFiles() throws {
+        try withFolder { folder in
+            let url = try makeImage("original.png", in: folder, offset: 0)
+            let resize = try PhotoResize(photo: Photo(url: url))
+            XCTAssertNil(resize.targetSize(pixels: 0, along: .width))
+            XCTAssertNil(resize.targetSize(pixels: 10_000, along: .width))
+            XCTAssertThrowsError(try resize.apply(.custom(pixels: 256, axis: .width)))
+
+            let changed = Data("changed".utf8)
+            try changed.write(to: url, options: .atomic)
+            XCTAssertThrowsError(try resize.apply(.custom(pixels: 128, axis: .width)))
+            XCTAssertEqual(try Data(contentsOf: url), changed)
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), [url.lastPathComponent])
+        }
+    }
+
+    func testResizePresetPublishesSmallerCopyBeforeTrashingOriginal() throws {
+        try withFolder { folder in
+            let url = try makeImage("original.jpg", in: folder, offset: 0, type: .jpeg, width: 256, height: 128)
+            var photo = try Photo(url: url)
+            photo.keep = true
+            photo.rating = 4
+            let resize = try PhotoResize(photo: photo)
+            let options = PhotoResize.Options.preset(.balanced)
+            XCTAssertEqual(resize.targetSize(for: options)?.width, 128)
+            XCTAssertEqual(resize.targetSize(for: options)?.height, 64)
+            let manager = FileManager.default
+            let copyURL = folder.appendingPathComponent("original_128x64.jpg")
+
+            let failed = try resize.apply(options, keepingOriginal: false) { original in
+                XCTAssertEqual(original.url, url)
+                XCTAssertLessThan(try XCTUnwrap(Photo(url: copyURL).byteCount), try XCTUnwrap(photo.byteCount))
+                throw CocoaError(.fileWriteNoPermission)
+            }
+            XCTAssertNotNil(failed.trashFailure)
+            XCTAssertFalse(failed.replacedOriginal)
+            XCTAssertTrue(manager.fileExists(atPath: url.path))
+            XCTAssertTrue(manager.fileExists(atPath: copyURL.path))
+
+            let trashURL = folder.appendingPathComponent(".trash-test")
+            let result = try resize.apply(options, keepingOriginal: false) { original in
+                try manager.moveItem(at: original.url, to: trashURL)
+            }
+            XCTAssertTrue(result.replacedOriginal)
+            XCTAssertTrue(result.copy.keep)
+            XCTAssertEqual(result.copy.rating, 4)
+            XCTAssertTrue(manager.fileExists(atPath: result.copy.url.path))
+            XCTAssertFalse(manager.fileExists(atPath: url.path))
+        }
+    }
+
+    func testResizeRejectsLargerReplacementWithoutPublishingOrTrashing() throws {
+        try withFolder { folder in
+            let url = try makeImage("original.png", in: folder, offset: 0, width: 64, height: 64)
+            let resize = try PhotoResize(photo: Photo(url: url))
+            XCTAssertThrowsError(try resize.apply(.custom(pixels: 512, axis: .width), keepingOriginal: false) { _ in
+                XCTFail("Larger copies must not replace the original")
+            })
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), [url.lastPathComponent])
+        }
+    }
+
     func testRotationPersistsWithoutChangingPixelsOrReviewMarks() throws {
         try withFolder { folder in
             let date = "2025:01:02 03:04:05"
@@ -415,15 +524,16 @@ final class PhotoSelectionTests: XCTestCase {
     }
 
     private func makeImage(
-        _ name: String, in folder: URL, offset: CGFloat?, type: UTType = .png, properties: [CFString: Any]? = nil
+        _ name: String, in folder: URL, offset: CGFloat?, type: UTType = .png,
+        width: Int = 256, height: Int = 256, properties: [CFString: Any]? = nil
     ) throws -> URL {
         let context = try XCTUnwrap(CGContext(
-            data: nil, width: 256, height: 256, bitsPerComponent: 8, bytesPerRow: 0,
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
         ))
         if let offset {
             context.setFillColor(red: 0.2, green: 0.65, blue: 0.9, alpha: 1)
-            context.fill(CGRect(x: 0, y: 0, width: 256, height: 256))
+            context.fill(CGRect(x: 0, y: 0, width: width, height: height))
             context.translateBy(x: offset, y: 0)
             context.setFillColor(red: 0.95, green: 0.75, blue: 0.15, alpha: 1)
             context.fillEllipse(in: CGRect(x: 160, y: 170, width: 55, height: 55))

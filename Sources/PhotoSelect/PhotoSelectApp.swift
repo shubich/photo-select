@@ -67,6 +67,7 @@ private struct ContentView: View {
     @State private var rotating = false
     @State private var renaming = false
     @State private var converting = false
+    @State private var resizing = false
     @State private var scanActivity: ScanActivity?
 
     private var selectedIndex: Int? { photos.firstIndex { $0.id == selection } }
@@ -75,7 +76,7 @@ private struct ContentView: View {
     private var activeRule: CleanupRule { mode == .unmarked ? .unmarked : .ratedAtMost(threshold) }
     private var candidates: [Photo] { activeRule.candidates(in: photos) }
     private var keptCount: Int { photos.filter(\.keep).count }
-    private var busy: Bool { loading || cleaning || rotating || renaming || converting || scanActivity != nil }
+    private var busy: Bool { loading || cleaning || rotating || renaming || converting || resizing || scanActivity != nil }
     private var fullScreenIndex: Int? { isFullScreen && !loading && scanActivity == nil ? selectedIndex : nil }
 
     var body: some View {
@@ -121,6 +122,10 @@ private struct ContentView: View {
                 HEICConversionSheet(conversion: conversion,
                                     onConfirm: { confirmConversion(conversion, keepingOriginals: $0) },
                                     onCancel: { reviewSheet = nil })
+            case .resize(let resize):
+                PhotoResizeSheet(resize: resize,
+                                 onConfirm: { confirmResize(resize, options: $0, keepingOriginal: $1) },
+                                 onCancel: { reviewSheet = nil })
             }
         }
         .alert(item: $notice) { notice in
@@ -336,8 +341,17 @@ private struct ContentView: View {
             Label(isFavorite ? "Убрать из избранного" : "Добавить в избранное",
                   systemImage: isFavorite ? "star.fill" : "star")
         }
-        if HEICConversion.supports(photo) {
+        if PhotoResize.supports(photo) || HEICConversion.supports(photo) {
             Divider()
+        }
+        if PhotoResize.supports(photo) {
+            Button {
+                prepareResize(photo)
+            } label: {
+                Label("Изменить разрешение…", systemImage: "arrow.up.left.and.arrow.down.right")
+            }
+        }
+        if HEICConversion.supports(photo) {
             Button {
                 prepareConversion(only: photo.id)
             } label: {
@@ -358,6 +372,8 @@ private struct ContentView: View {
             ProgressView("Переименовываем снимки…")
         } else if converting {
             ProgressView("Конвертируем снимки в JPEG…")
+        } else if resizing {
+            ProgressView("Сохраняем копию снимка…")
         } else if busy {
             ProgressView(loading ? "Открываем папку…" : "Переносим фото в Корзину…")
         } else if let index = selectedIndex {
@@ -720,6 +736,50 @@ private struct ContentView: View {
         }
     }
 
+    private func prepareResize(_ photo: Photo) {
+        guard !busy else { return }
+        runScan("Читаем разрешение снимка…", failureTitle: "Не удалось открыть снимок для изменения разрешения") {
+            try PhotoResize(photo: photo)
+        } review: { .resize($0) }
+    }
+
+    private func confirmResize(_ resize: PhotoResize, options: PhotoResize.Options, keepingOriginal: Bool) {
+        reviewSheet = nil
+        resizing = true
+        Task {
+            defer { resizing = false }
+            do {
+                let result = try await Task.detached(priority: .userInitiated) {
+                    try resize.apply(options, keepingOriginal: keepingOriginal)
+                }.value
+                let copy = result.copy
+                if result.replacedOriginal { photos.removeAll { $0.id == resize.photo.id } }
+                photos.append(copy)
+                photos.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+                if result.replacedOriginal {
+                    remapFavoritesAndSelection([resize.photo.id: copy.id])
+                } else if sidebarSection == .folder {
+                    selection = copy.id
+                }
+
+                var details = copy.name
+                if let before = resize.photo.byteCount, let after = copy.byteCount {
+                    let originalSize = Int64(clamping: before).formatted(.byteCount(style: .file))
+                    let copySize = Int64(clamping: after).formatted(.byteCount(style: .file))
+                    details += "\nРазмер файла: \(originalSize) → \(copySize)."
+                }
+                if result.replacedOriginal {
+                    details += "\nОригинал в Корзине. Место освободится после её очистки."
+                } else if let failure = result.trashFailure {
+                    details += "\nНе удалось отправить оригинал в Корзину: \(failure)"
+                }
+                notice = Notice(title: "Копия сохранена", message: details)
+            } catch {
+                notice = Notice(title: "Не удалось изменить разрешение", message: error.localizedDescription)
+            }
+        }
+    }
+
     private func runScan<Result: Sendable>(
         _ title: String,
         failureTitle: String = "Не удалось завершить поиск",
@@ -781,6 +841,7 @@ private enum ReviewSheet: Identifiable {
     case info(Photo)
     case rename(PhotoRenameFolder)
     case convert(HEICConversion)
+    case resize(PhotoResize)
 
     var id: String {
         switch self {
@@ -790,6 +851,7 @@ private enum ReviewSheet: Identifiable {
         case .info: return "info"
         case .rename: return "rename"
         case .convert: return "convert"
+        case .resize: return "resize"
         }
     }
 }

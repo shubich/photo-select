@@ -48,8 +48,10 @@ public struct HEICConversion: Sendable {
                     let temporary = staging.appendingPathComponent("\(UUID().uuidString).jpg", isDirectory: false)
                     try Self.encode(photo, to: temporary)
                     if !keepingOriginals { try Self.verifyJPEG(at: temporary) }
-                    return try publish(temporary, stem: photo.url.deletingPathExtension().lastPathComponent,
-                                       occupied: &occupied, manager: manager)
+                    return try PhotoFilename.publishCopy(
+                        temporary, in: folder, stem: photo.url.deletingPathExtension().lastPathComponent,
+                        extensionSuffix: ".jpg", occupied: &occupied, manager: manager
+                    )
                 }
                 if !keepingOriginals {
                     do {
@@ -110,33 +112,14 @@ public struct HEICConversion: Sendable {
         }
     }
 
-    private func publish(_ temporary: URL, stem: String, occupied: inout Set<String>,
-                         manager: FileManager) throws -> Photo {
-        var number = 1
-        while let name = PhotoFilename.make(stem: stem, suffix: number == 1 ? "" : "_\(number)",
-                                            extensionSuffix: ".jpg") {
-            number += 1
-            guard occupied.insert(PhotoFilename.key(name)).inserted else { continue }
-            let target = folder.appendingPathComponent(name, isDirectory: false)
-            do {
-                try manager.moveItem(at: temporary, to: target)
-            } catch let error as CocoaError where error.code == .fileWriteFileExists {
-                continue
-            }
-            return try Photo(url: target)
-        }
-        throw ConversionError.nameUnavailable
-    }
-
     private enum ConversionError: LocalizedError {
-        case invalidSource, encodingFailed, verificationFailed, nameUnavailable
+        case invalidSource, encodingFailed, verificationFailed
 
         var errorDescription: String? {
             switch self {
             case .invalidSource: "Не удалось прочитать снимок HEIC/HEIF."
             case .encodingFailed: "Не удалось записать JPEG."
             case .verificationFailed: "Не удалось проверить созданный JPEG. Оригинал не изменён."
-            case .nameUnavailable: "Не удалось подобрать имя для JPEG."
             }
         }
     }
