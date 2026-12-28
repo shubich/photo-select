@@ -5,51 +5,64 @@ import SwiftUI
 struct ZoomablePhoto: View {
     let image: CGImage
     let name: String
+    var showsControls = true
     var onRotate: ((PhotoRotation) -> Void)? = nil
     var onInfo: (() -> Void)? = nil
+    var onFullScreen: (() -> Void)? = nil
     @State private var request: ZoomRequest?
 
     var body: some View {
         VStack(spacing: 8) {
             NativePhotoViewport(image: image, name: name, request: request)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            HStack {
+            if showsControls { controls }
+        }
+    }
+
+    private var controls: some View {
+        HStack {
+            Button {
+                request = ZoomRequest(multiplier: 1 / 1.5)
+            } label: {
+                Image(systemName: "minus.magnifyingglass")
+            }
+            .help("Уменьшить снимок")
+            .accessibilityLabel("Уменьшить снимок")
+            Button {
+                request = ZoomRequest(multiplier: 1.5)
+            } label: {
+                Label("Увеличить", systemImage: "plus.magnifyingglass")
+            }
+            Button("По размеру окна") {
+                request = ZoomRequest(multiplier: nil)
+            }
+            if let onRotate {
+                Divider().frame(height: 16)
                 Button {
-                    request = ZoomRequest(multiplier: 1 / 1.5)
+                    onRotate(.left)
                 } label: {
-                    Image(systemName: "minus.magnifyingglass")
+                    Image(systemName: "rotate.left")
                 }
-                .help("Уменьшить снимок")
-                .accessibilityLabel("Уменьшить снимок")
+                .help("Повернуть исходный файл влево на 90°")
+                .accessibilityLabel("Повернуть снимок влево на 90°")
                 Button {
-                    request = ZoomRequest(multiplier: 1.5)
+                    onRotate(.right)
                 } label: {
-                    Label("Увеличить", systemImage: "plus.magnifyingglass")
+                    Image(systemName: "rotate.right")
                 }
-                Button("По размеру окна") {
-                    request = ZoomRequest(multiplier: nil)
+                .help("Повернуть исходный файл вправо на 90°")
+                .accessibilityLabel("Повернуть снимок вправо на 90°")
+            }
+            if let onInfo {
+                Divider().frame(height: 16)
+                PhotoInfoButton(action: onInfo)
+            }
+            if let onFullScreen {
+                Button(action: onFullScreen) {
+                    Label("На весь экран", systemImage: "arrow.up.left.and.arrow.down.right")
+                        .labelStyle(.iconOnly)
                 }
-                if let onRotate {
-                    Divider().frame(height: 16)
-                    Button {
-                        onRotate(.left)
-                    } label: {
-                        Image(systemName: "rotate.left")
-                    }
-                    .help("Повернуть исходный файл влево на 90°")
-                    .accessibilityLabel("Повернуть снимок влево на 90°")
-                    Button {
-                        onRotate(.right)
-                    } label: {
-                        Image(systemName: "rotate.right")
-                    }
-                    .help("Повернуть исходный файл вправо на 90°")
-                    .accessibilityLabel("Повернуть снимок вправо на 90°")
-                }
-                if let onInfo {
-                    Divider().frame(height: 16)
-                    PhotoInfoButton(action: onInfo)
-                }
+                .help("На весь экран")
             }
         }
     }

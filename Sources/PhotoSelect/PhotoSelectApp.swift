@@ -50,6 +50,8 @@ private struct ContentView: View {
     @State private var selection: URL?
     @State private var previewResolution: (id: URL, text: String?)?
     @State private var previewRevision = 0
+    @State private var isFullScreen = false
+    @State private var fullScreenRequest: UUID?
     @State private var mode: CleanupMode = .unmarked
     @State private var threshold = 2
     @State private var reviewSheet: ReviewSheet?
@@ -66,6 +68,51 @@ private struct ContentView: View {
     private var busy: Bool { loading || cleaning || rotating || scanActivity != nil }
 
     var body: some View {
+        Group {
+            if isFullScreen, let index = selectedIndex, !busy {
+                fullScreenPreview(at: index)
+            } else {
+                workspace
+            }
+        }
+        .background(WindowFullScreen(isFullScreen: $isFullScreen, request: fullScreenRequest))
+        .background(WindowKeyMonitor { key, isRepeat in
+            if isFullScreen, selectedIndex != nil, !busy, reviewSheet == nil, notice == nil {
+                switch key {
+                case NSLeftArrowFunctionKey: step(-1)
+                case NSRightArrowFunctionKey: step(1)
+                case 0x1B: // Escape
+                    if !isRepeat { toggleFullScreen() }
+                default: return false
+                }
+                return true
+            }
+            switch key {
+            case NSBackspaceCharacter, NSDeleteCharacter, NSDeleteFunctionKey:
+                return !isRepeat && reviewSinglePhoto()
+            default:
+                return false
+            }
+        })
+        .sheet(item: $reviewSheet) { sheet in
+            switch sheet {
+            case .cleanup(let plan):
+                CleanupSheet(plan: plan, onConfirm: { confirm(plan) }, onCancel: { reviewSheet = nil })
+            case .matches(let kind, let result):
+                MatchReview(kind: kind, result: result, onConfirm: confirm, onCleanGroup: clean,
+                            onClose: { reviewSheet = nil })
+            case .integrity(let result):
+                IntegrityReview(result: result, onConfirm: confirm, onClose: { reviewSheet = nil })
+            case .info(let photo):
+                PhotoInfo(photo: photo, onClose: { reviewSheet = nil })
+            }
+        }
+        .alert(item: $notice) { notice in
+            Alert(title: Text(notice.title), message: Text(notice.message))
+        }
+    }
+
+    private var workspace: some View {
         HSplitView {
             sidebar.frame(minWidth: 230, idealWidth: 270, maxWidth: 360)
             VStack(spacing: 0) {
@@ -97,30 +144,33 @@ private struct ContentView: View {
                 controls.padding()
             }
         }
-        .background(WindowKeyMonitor { key, isRepeat in
-            switch key {
-            case NSBackspaceCharacter, NSDeleteCharacter, NSDeleteFunctionKey:
-                return !isRepeat && reviewSinglePhoto()
-            default:
-                return false
+    }
+
+    private func fullScreenPreview(at index: Int) -> some View {
+        let photo = photos[index]
+        return VStack(spacing: 0) {
+            PhotoPreview(photo: photo, maxPixels: 5120, showsName: false, allowsZoom: true, showsZoomControls: false)
+                .id(photo.id)
+                .id(previewRevision)
+            HStack {
+                navigationButton(-1)
+                navigationButton(1)
+                Text("\(index + 1) / \(photos.count)").monospacedDigit()
+                Spacer()
+                Button(action: toggleFullScreen) {
+                    Label("Выйти из полноэкранного режима", systemImage: "arrow.down.right.and.arrow.up.left")
+                        .labelStyle(.iconOnly)
+                }
+                .help("Выйти из полноэкранного режима (Esc)")
             }
-        })
-        .sheet(item: $reviewSheet) { sheet in
-            switch sheet {
-            case .cleanup(let plan):
-                CleanupSheet(plan: plan, onConfirm: { confirm(plan) }, onCancel: { reviewSheet = nil })
-            case .matches(let kind, let result):
-                MatchReview(kind: kind, result: result, onConfirm: confirm, onCleanGroup: clean,
-                            onClose: { reviewSheet = nil })
-            case .integrity(let result):
-                IntegrityReview(result: result, onConfirm: confirm, onClose: { reviewSheet = nil })
-            case .info(let photo):
-                PhotoInfo(photo: photo, onClose: { reviewSheet = nil })
-            }
+            .padding(8)
         }
-        .alert(item: $notice) { notice in
-            Alert(title: Text(notice.title), message: Text(notice.message))
-        }
+        .background(.black)
+        .environment(\.colorScheme, .dark)
+    }
+
+    private func toggleFullScreen() {
+        fullScreenRequest = UUID()
     }
 
     private var sidebar: some View {
@@ -166,6 +216,7 @@ private struct ContentView: View {
                 photo: photo, maxPixels: 3200, showsName: false, allowsZoom: true,
                 onRotate: rotateSelectedPhoto,
                 onInfo: { reviewSheet = .info(photo) },
+                onFullScreen: toggleFullScreen,
                 onResolution: { previewResolution = (photo.id, $0) }
             )
             .id(photo.id)
@@ -181,16 +232,8 @@ private struct ContentView: View {
     private var controls: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Button { step(-1) } label: { Image(systemName: "chevron.left") }
-                    .help("Предыдущее фото (←)")
-                    .accessibilityLabel("Предыдущее фото")
-                    .keyboardShortcut(.leftArrow, modifiers: [])
-                    .disabled(photos.isEmpty || selectedIndex == 0)
-                Button { step(1) } label: { Image(systemName: "chevron.right") }
-                    .help("Следующее фото (→)")
-                    .accessibilityLabel("Следующее фото")
-                    .keyboardShortcut(.rightArrow, modifiers: [])
-                    .disabled(photos.isEmpty || selectedIndex == photos.count - 1)
+                navigationButton(-1)
+                navigationButton(1)
                 if let index = selectedIndex {
                     Text("\(index + 1) / \(photos.count)").monospacedDigit().fixedSize()
                     photoDetails(photos[index])
@@ -265,6 +308,18 @@ private struct ContentView: View {
             }
         }
         .disabled(busy)
+    }
+
+    private func navigationButton(_ offset: Int) -> some View {
+        let previous = offset < 0
+        return Button { step(offset) } label: {
+            Label(previous ? "Предыдущее фото" : "Следующее фото",
+                  systemImage: previous ? "chevron.left" : "chevron.right")
+                .labelStyle(.iconOnly)
+        }
+        .help(previous ? "Предыдущее фото (←)" : "Следующее фото (→)")
+        .keyboardShortcut(previous ? .leftArrow : .rightArrow, modifiers: [])
+        .disabled(photos.isEmpty || selectedIndex == (previous ? 0 : photos.count - 1))
     }
 
     private func photoDetails(_ photo: Photo) -> some View {
@@ -536,8 +591,10 @@ struct PhotoPreview: View {
     var maxPixels = 2400
     var showsName = true
     var allowsZoom = false
+    var showsZoomControls = true
     var onRotate: ((PhotoRotation) -> Void)? = nil
     var onInfo: (() -> Void)? = nil
+    var onFullScreen: (() -> Void)? = nil
     var onResolution: ((String?) -> Void)? = nil
     @State private var image: CGImage?
     @State private var failed = false
@@ -547,7 +604,8 @@ struct PhotoPreview: View {
             Group {
                 if let image {
                     if allowsZoom {
-                        ZoomablePhoto(image: image, name: photo.name, onRotate: onRotate, onInfo: onInfo)
+                        ZoomablePhoto(image: image, name: photo.name, showsControls: showsZoomControls,
+                                      onRotate: onRotate, onInfo: onInfo, onFullScreen: onFullScreen)
                     } else {
                         Image(decorative: image, scale: 1, orientation: .up)
                             .resizable()
