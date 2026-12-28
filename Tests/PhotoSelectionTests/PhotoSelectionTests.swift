@@ -1,4 +1,5 @@
 import CoreGraphics
+import Darwin
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
@@ -34,6 +35,97 @@ final class PhotoSelectionTests: XCTestCase {
             )
 
             XCTAssertEqual(try PhotoFolder.load(folder).map(\.name), ["photo2.jpg", "photo10.png"])
+        }
+    }
+
+    func testRenamePreviewUsesOrderedPartsAndSkipsMissingMetadata() throws {
+        try withFolder { folder in
+            let original = try makeImage("a.JPG", in: folder, offset: 0, type: .jpeg, properties: [
+                kCGImagePropertyExifDictionary: [kCGImagePropertyExifDateTimeOriginal: "2025:01:02 00:05:00"],
+                kCGImagePropertyTIFFDictionary: [kCGImagePropertyTIFFModel: " Nikon "],
+            ])
+            _ = try makeImage("b.png", in: folder, offset: 0, type: .png)
+            let photos = try PhotoFolder.load(folder)
+            let source = try PhotoRenameFolder(folder: folder, photos: photos)
+            let plan = source.plan(parts: [.camera, .text, .date, .sequence], text: "../Trip:2025")
+
+            XCTAssertEqual(plan.entries.map(\.newName), ["Nikon_-Trip-2025_2025-01-02_001.JPG", "-Trip-2025_002.png"])
+            XCTAssertEqual(source.plan(parts: [.date], text: "").entries.map(\.newName), ["2025-01-02.JPG", nil])
+            XCTAssertTrue(source.plan(parts: [.originalName], text: "").entries.allSatisfy { $0.newName == nil })
+            XCTAssertTrue(FileManager.default.fileExists(atPath: original.path), "Preview must not rename files")
+        }
+    }
+
+    func testRenameReservesExistingNamesAndAssignsSequentialSuffixes() throws {
+        try withFolder { folder in
+            try FileManager.default.createDirectory(at: folder.appendingPathComponent("TRIP.JPG"),
+                                                    withIntermediateDirectories: false)
+            let existing = try makeFile("Trip_2.jpg", in: folder)
+            let first = try makeFile("a.jpg", in: folder)
+            let second = try makeFile("b.jpg", in: folder)
+            let photos = try [first, second, existing].map(Photo.init(url:))
+            let source = try PhotoRenameFolder(folder: folder, photos: photos)
+            let plan = source.plan(parts: [.text], text: "Trip")
+
+            XCTAssertEqual(plan.entries.map(\.newName), ["Trip_3.jpg", "Trip_4.jpg", nil])
+            let result = plan.apply()
+            XCTAssertTrue(result.failures.isEmpty)
+            XCTAssertEqual(result.renamed[first]?.name, "Trip_3.jpg")
+            XCTAssertEqual(result.renamed[second]?.name, "Trip_4.jpg")
+            XCTAssertTrue(FileManager.default.fileExists(atPath: existing.path))
+        }
+    }
+
+    func testRenameNeverOverwritesLateCollisionAndPreservesMarksOnSuccess() throws {
+        try withFolder { folder in
+            let first = try makeFile("a.jpg", in: folder)
+            let second = try makeFile("b.jpg", in: folder)
+            let third = try makeFile("c.jpg", in: folder)
+            var photos = try [first, second, third].map(Photo.init(url:))
+            photos[2].keep = true
+            photos[2].rating = 5
+            let contents = try Data(contentsOf: third)
+            let plan = try PhotoRenameFolder(folder: folder, photos: photos).plan(parts: [.text], text: "Trip")
+            let occupied = folder.appendingPathComponent("Trip.jpg")
+            let external = Data([1, 2, 3, 4])
+            try external.write(to: occupied)
+            try external.write(to: second)
+
+            let result = plan.apply()
+            XCTAssertEqual(result.failures.count, 2)
+            XCTAssertEqual(try Data(contentsOf: occupied), external)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: first.path))
+            XCTAssertEqual(try Data(contentsOf: second), external)
+            let renamed = try XCTUnwrap(result.renamed[third])
+            XCTAssertEqual(renamed.name, "Trip_3.jpg")
+            XCTAssertTrue(renamed.keep)
+            XCTAssertEqual(renamed.rating, 5)
+            XCTAssertEqual(try Data(contentsOf: renamed.url), contents)
+            XCTAssertNoThrow(try renamed.verifyUnchanged())
+            XCTAssertFalse(FileManager.default.fileExists(atPath: third.path))
+        }
+    }
+
+    func testRenameFallsBackWhenExclusiveRenameIsUnsupportedWithoutReplacingFiles() throws {
+        try withFolder { folder in
+            let original = try makeFile("original.jpg", in: folder)
+            let occupied = folder.appendingPathComponent("occupied.jpg")
+            let existing = Data([9])
+            try existing.write(to: occupied)
+            let contents = try Data(contentsOf: original)
+            var photo = try Photo(url: original)
+            photo.rating = 4
+
+            XCTAssertThrowsError(try photo.renamed(to: "occupied.jpg", exclusiveRename: { _, _ in ENOTSUP }))
+            XCTAssertEqual(try Data(contentsOf: occupied), existing)
+            XCTAssertEqual(try Data(contentsOf: original), contents)
+
+            let result = try photo.renamed(to: "new name.jpg", exclusiveRename: { _, _ in ENOTSUP })
+            XCTAssertEqual(result.name, "new name.jpg")
+            XCTAssertEqual(result.rating, 4)
+            XCTAssertEqual(try Data(contentsOf: result.url), contents)
+            XCTAssertNoThrow(try result.verifyUnchanged())
+            XCTAssertFalse(FileManager.default.fileExists(atPath: original.path))
         }
     }
 

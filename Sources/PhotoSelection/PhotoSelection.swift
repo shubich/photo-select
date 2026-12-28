@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import ImageIO
 import OSLog
@@ -19,6 +20,36 @@ public struct Photo: Identifiable, Sendable {
     init(url: URL) throws {
         self.url = url
         self.stamp = try FileStamp(url: url)
+    }
+
+    private init(url: URL, original: Photo, stamp: FileStamp) {
+        self.url = url
+        self.stamp = stamp
+        keep = original.keep
+        rating = original.rating
+    }
+
+    func renamed(to name: String, exclusiveRename: (URL, URL) -> Int32 = Self.exclusiveRename) throws -> Photo {
+        let destination = url.deletingLastPathComponent().appendingPathComponent(name, isDirectory: false)
+        try verifyUnchanged()
+        switch exclusiveRename(url, destination) {
+        case 0:
+            return Photo(url: destination, original: self, stamp: stamp)
+        case ENOTSUP, EOPNOTSUPP:
+            // ExFAT and some other volumes don't implement RENAME_EXCL.
+            try FileManager.default.moveItem(at: url, to: destination)
+            return Photo(url: destination, original: self, stamp: try FileStamp(url: destination))
+        case let status:
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(status))
+        }
+    }
+
+    private static func exclusiveRename(from url: URL, to destination: URL) -> Int32 {
+        url.withUnsafeFileSystemRepresentation { source in
+            destination.withUnsafeFileSystemRepresentation { target in
+                renamex_np(source, target, UInt32(RENAME_EXCL)) == 0 ? 0 : errno
+            }
+        }
     }
 
     public func moveToTrash(using fileManager: FileManager = .default) throws {

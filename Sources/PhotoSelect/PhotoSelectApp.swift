@@ -65,6 +65,7 @@ private struct ContentView: View {
     @State private var loading = false
     @State private var cleaning = false
     @State private var rotating = false
+    @State private var renaming = false
     @State private var scanActivity: ScanActivity?
 
     private var selectedIndex: Int? { photos.firstIndex { $0.id == selection } }
@@ -73,7 +74,7 @@ private struct ContentView: View {
     private var activeRule: CleanupRule { mode == .unmarked ? .unmarked : .ratedAtMost(threshold) }
     private var candidates: [Photo] { activeRule.candidates(in: photos) }
     private var keptCount: Int { photos.filter(\.keep).count }
-    private var busy: Bool { loading || cleaning || rotating || scanActivity != nil }
+    private var busy: Bool { loading || cleaning || rotating || renaming || scanActivity != nil }
     private var fullScreenIndex: Int? { isFullScreen && !loading && scanActivity == nil ? selectedIndex : nil }
 
     var body: some View {
@@ -113,6 +114,8 @@ private struct ContentView: View {
                 IntegrityReview(result: result, onConfirm: confirm, onClose: { reviewSheet = nil })
             case .info(let photo):
                 PhotoInfo(photo: photo, onClose: { reviewSheet = nil })
+            case .rename(let folder):
+                PhotoRenameSheet(folder: folder, onConfirm: confirmRename, onCancel: { reviewSheet = nil })
             }
         }
         .alert(item: $notice) { notice in
@@ -235,6 +238,12 @@ private struct ContentView: View {
                 }
                 .controlSize(.small)
                 .fixedSize(horizontal: true, vertical: false)
+                Menu("Действия…") {
+                    Button("Переименовать файлы…", action: prepareRename)
+                }
+                .controlSize(.small)
+                .fixedSize()
+                .disabled(photos.isEmpty)
             }
             .padding(12)
             if sidebarExpanded && sidebarSection == .folder {
@@ -304,10 +313,12 @@ private struct ContentView: View {
         if let scanActivity {
             VStack(spacing: 12) {
                 ProgressView(scanActivity.title)
-                Button("Отменить поиск", action: scanActivity.cancel)
+                Button("Отменить", action: scanActivity.cancel)
             }
         } else if rotating {
             ProgressView("Сохраняем поворот снимка…")
+        } else if renaming {
+            ProgressView("Переименовываем снимки…")
         } else if busy {
             ProgressView(loading ? "Открываем папку…" : "Переносим фото в Корзину…")
         } else if let index = selectedIndex {
@@ -584,8 +595,54 @@ private struct ContentView: View {
         } review: { .integrity($0) }
     }
 
+    private func prepareRename() {
+        guard !busy, let folder, !photos.isEmpty else { return }
+        let snapshot = photos
+        runScan("Читаем метаданные…", failureTitle: "Не удалось подготовить переименование") {
+            try PhotoRenameFolder(folder: folder, photos: snapshot)
+        } review: { .rename($0) }
+    }
+
+    private func confirmRename(_ plan: PhotoRenamePlan) {
+        reviewSheet = nil
+        renaming = true
+        Task {
+            defer { renaming = false }
+            let result = await Task.detached(priority: .userInitiated) { plan.apply() }.value
+            if !result.renamed.isEmpty {
+                var updatedFavorites = favoritePaths
+                for (old, new) in result.renamed {
+                    updatedFavorites.remove(old.path)
+                    if favoritePaths.contains(old.path) {
+                        updatedFavorites.insert(new.url.path)
+                    } else {
+                        updatedFavorites.remove(new.url.path)
+                    }
+                }
+                saveFavorites(updatedFavorites)
+                photos = photos.map { result.renamed[$0.id] ?? $0 }
+                    .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+                if let selection, let renamed = result.renamed[selection] {
+                    self.selection = renamed.id
+                }
+                previewDetails = nil
+                previewRevision += 1
+            }
+            let count = "Переименовано: \(result.renamed.count)."
+            if result.failures.isEmpty {
+                notice = Notice(title: "Переименование завершено", message: count)
+            } else {
+                let remainder = result.failures.count - 5
+                var lines = [count] + Array(result.failures.prefix(5))
+                if remainder > 0 { lines.append("Ещё ошибок: \(remainder).") }
+                notice = Notice(title: "Не все фото удалось переименовать", message: lines.joined(separator: "\n"))
+            }
+        }
+    }
+
     private func runScan<Result: Sendable>(
         _ title: String,
+        failureTitle: String = "Не удалось завершить поиск",
         work: @escaping @Sendable () throws -> Result,
         review: @escaping (Result) -> ReviewSheet
     ) {
@@ -599,7 +656,7 @@ private struct ContentView: View {
             } catch is CancellationError {
                 return
             } catch {
-                notice = Notice(title: "Не удалось завершить поиск", message: error.localizedDescription)
+                notice = Notice(title: failureTitle, message: error.localizedDescription)
             }
         }
     }
@@ -642,6 +699,7 @@ private enum ReviewSheet: Identifiable {
     case matches(MatchKind, MatchResult)
     case integrity(IntegrityResult)
     case info(Photo)
+    case rename(PhotoRenameFolder)
 
     var id: String {
         switch self {
@@ -649,6 +707,7 @@ private enum ReviewSheet: Identifiable {
         case .matches(let kind, _): return kind.rawValue
         case .integrity: return "integrity"
         case .info: return "info"
+        case .rename: return "rename"
         }
     }
 }
@@ -831,6 +890,7 @@ struct PhotoPreviewMetadata: Sendable {
             : CGImageSourceCopyPropertiesAtIndex(source, primaryIndex, nil) as? [String: Any]
         cameraModel = primary.flatMap(PhotoMetadata.cameraModel(in:))
         captureDate = primary.flatMap(PhotoMetadata.captureDate(in:))
+            .map { $0.formatted(Date.FormatStyle(date: .numeric, time: .omitted, timeZone: .gmt)) }
     }
 
     private static func resolution(in properties: [String: Any]) -> String? {
