@@ -6,21 +6,23 @@ struct ZoomablePhoto: View {
     let image: CGImage
     let name: String
     var showsControls = true
+    var favoriteButton: PhotoFavoriteButton? = nil
     var onRotate: ((PhotoRotation) -> Void)? = nil
     var onInfo: (() -> Void)? = nil
     var onFullScreen: (() -> Void)? = nil
     @State private var request: ZoomRequest?
 
     var body: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: 0) {
             NativePhotoViewport(image: image, name: name, request: request)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            if showsControls { controls }
+            if showsControls { controls.padding(.vertical, 8) }
         }
     }
 
     private var controls: some View {
         HStack {
+            if let favoriteButton { favoriteButton }
             Button {
                 request = ZoomRequest(multiplier: 1 / 1.5)
             } label: {
@@ -32,7 +34,9 @@ struct ZoomablePhoto: View {
                 request = ZoomRequest(multiplier: 1.5)
             } label: {
                 Label("Увеличить", systemImage: "plus.magnifyingglass")
+                    .labelStyle(.iconOnly)
             }
+            .help("Увеличить снимок")
             Button("По размеру окна") {
                 request = ZoomRequest(multiplier: nil)
             }
@@ -52,6 +56,21 @@ struct ZoomablePhoto: View {
                 .help("На весь экран")
             }
         }
+    }
+}
+
+struct PhotoFavoriteButton: View {
+    let isFavorite: Bool
+    let action: () -> Void
+
+    var body: some View {
+        let title = isFavorite ? "Убрать из избранного" : "Добавить в избранное"
+        Button(action: action) {
+            Label(title, systemImage: isFavorite ? "star.fill" : "star")
+                .labelStyle(.iconOnly)
+                .foregroundStyle(isFavorite ? Color.yellow : Color.primary)
+        }
+        .help(title)
     }
 }
 
