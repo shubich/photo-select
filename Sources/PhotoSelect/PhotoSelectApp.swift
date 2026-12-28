@@ -14,6 +14,32 @@ struct PhotoSelectApp: App {
                 .frame(minWidth: 760, minHeight: 500)
         }
         .defaultSize(width: 1050, height: 700)
+
+        Settings {
+            PhotoSelectSettings()
+        }
+    }
+}
+
+private enum SidebarDisplayMode: String {
+    case names, thumbnails
+
+    static let storageKey = "sidebarDisplayMode"
+}
+
+private struct PhotoSelectSettings: View {
+    @AppStorage(SidebarDisplayMode.storageKey) private var sidebarDisplayMode: SidebarDisplayMode = .names
+
+    var body: some View {
+        Form {
+            Picker("Вид списка фотографий", selection: $sidebarDisplayMode) {
+                Text("Только имена").tag(SidebarDisplayMode.names)
+                Text("Имена с миниатюрами").tag(SidebarDisplayMode.thumbnails)
+            }
+            .pickerStyle(.radioGroup)
+        }
+        .padding(20)
+        .frame(width: 420)
     }
 }
 
@@ -48,6 +74,7 @@ private struct ContentView: View {
 
     private static let favoritePathsKey = "favoritePhotoPaths"
 
+    @AppStorage(SidebarDisplayMode.storageKey) private var sidebarDisplayMode: SidebarDisplayMode = .names
     @State private var folder: URL?
     @State private var photos: [Photo] = []
     @State private var selection: URL?
@@ -205,6 +232,7 @@ private struct ContentView: View {
 
     private var sidebar: some View {
         let favorites = favoritePhotos
+        let folderExpanded = sidebarExpanded && sidebarSection == .folder
         return VStack(alignment: .leading, spacing: 0) {
             sidebarHeader(.favorites) {
                 Label("Избранное (\(favorites.count))", systemImage: "star.fill")
@@ -258,7 +286,7 @@ private struct ContentView: View {
                 .disabled(photos.isEmpty)
             }
             .padding(12)
-            if sidebarExpanded && sidebarSection == .folder {
+            if folderExpanded {
                 photoList(photos)
             } else if !sidebarExpanded {
                 Spacer(minLength: 0)
@@ -300,6 +328,10 @@ private struct ContentView: View {
                         Image(systemName: photo.keep ? "checkmark.circle.fill" : "circle")
                             .foregroundStyle(photo.keep ? Color.accentColor : .secondary)
                             .accessibilityLabel(photo.keep ? "Оставить" : "Не отмечено")
+                        if sidebarDisplayMode == .thumbnails {
+                            SidebarThumbnail(url: photo.url)
+                                .id(previewRevision)
+                        }
                         Text(photo.name).lineLimit(1).truncationMode(.middle)
                         Spacer(minLength: 4)
                         if let rating = photo.rating {
@@ -320,6 +352,9 @@ private struct ContentView: View {
             .onChange(of: selection) { id in
                 if let id { proxy.scrollTo(id) }
             }
+            .onChange(of: sidebarDisplayMode) { _ in
+                if let selection { proxy.scrollTo(selection) }
+            }
         }
     }
 
@@ -333,6 +368,11 @@ private struct ContentView: View {
             revealInFinder(photo)
         } label: {
             Label("Показать в Finder", systemImage: "folder")
+        }
+        Button {
+            copyPhotoFile(photo)
+        } label: {
+            Label("Скопировать файл", systemImage: "doc.on.doc")
         }
         let isFavorite = favoritePaths.contains(photo.url.path)
         Button {
@@ -534,6 +574,21 @@ private struct ContentView: View {
         }
     }
 
+    private func copyPhotoFile(_ photo: Photo) {
+        do {
+            try photo.verifyUnchanged()
+            let pasteboard = NSPasteboard.general
+            pasteboard.clearContents()
+            guard pasteboard.writeObjects([photo.url as NSURL]) else {
+                notice = Notice(title: "Не удалось скопировать файл",
+                                message: "Не удалось записать «\(photo.name)» в буфер обмена.")
+                return
+            }
+        } catch {
+            notice = Notice(title: "Не удалось скопировать файл", message: error.localizedDescription)
+        }
+    }
+
     private func photoDetails(_ photo: Photo) -> some View {
         let metadata = previewDetails?.id == photo.id ? previewDetails?.metadata : nil
         return HStack(spacing: 6) {
@@ -599,6 +654,7 @@ private struct ContentView: View {
                 photos = loaded
                 folder = url
                 previewDetails = nil
+                previewRevision += 1
                 sidebarSection = .folder
                 sidebarExpanded = true
                 selection = loaded.first?.id
@@ -1004,14 +1060,8 @@ struct PhotoPreview: View {
             let readsDetails = onDetails != nil
             let result = await Task.detached(priority: .userInitiated) { () -> (image: CGImage?, metadata: PhotoPreviewMetadata?) in
                 guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return (nil, nil) }
-                let options: [CFString: Any] = [
-                    kCGImageSourceCreateThumbnailFromImageAlways: true,
-                    kCGImageSourceCreateThumbnailWithTransform: true,
-                    kCGImageSourceThumbnailMaxPixelSize: maxPixels,
-                    kCGImageSourceShouldCacheImmediately: true,
-                ]
                 let metadata = readsDetails ? PhotoPreviewMetadata(source: source) : nil
-                return (CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary), metadata)
+                return (decodePhotoThumbnail(from: source, at: 0, maxPixels: maxPixels), metadata)
             }.value
             guard !Task.isCancelled else { return }
             image = result.image
