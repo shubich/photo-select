@@ -1,0 +1,104 @@
+import AppKit
+import SwiftUI
+
+struct ZoomablePhoto: View {
+    let image: CGImage
+    let name: String
+    @State private var request: ZoomRequest?
+
+    var body: some View {
+        VStack(spacing: 8) {
+            NativePhotoViewport(image: image, name: name, request: request)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            HStack {
+                Button {
+                    request = ZoomRequest(multiplier: 1 / 1.5)
+                } label: {
+                    Image(systemName: "minus.magnifyingglass")
+                }
+                .help("Уменьшить снимок")
+                .accessibilityLabel("Уменьшить снимок")
+                Button {
+                    request = ZoomRequest(multiplier: 1.5)
+                } label: {
+                    Label("Увеличить", systemImage: "plus.magnifyingglass")
+                }
+                Button("По размеру окна") {
+                    request = ZoomRequest(multiplier: nil)
+                }
+            }
+        }
+    }
+}
+
+private struct ZoomRequest: Identifiable {
+    let id = UUID()
+    let multiplier: CGFloat?
+}
+
+private struct NativePhotoViewport: NSViewRepresentable {
+    let image: CGImage
+    let name: String
+    let request: ZoomRequest?
+
+    final class Coordinator {
+        var lastRequest: UUID?
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> PhotoZoomScrollView {
+        PhotoZoomScrollView(image: image, name: name)
+    }
+
+    func updateNSView(_ view: PhotoZoomScrollView, context: Context) {
+        guard let request, request.id != context.coordinator.lastRequest else { return }
+        context.coordinator.lastRequest = request.id
+        if let multiplier = request.multiplier {
+            view.zoom(by: multiplier)
+        } else {
+            view.resetZoom()
+        }
+    }
+}
+
+private final class PhotoZoomScrollView: NSScrollView {
+    init(image: CGImage, name: String) {
+        super.init(frame: .zero)
+        drawsBackground = false
+        hasHorizontalScroller = true
+        hasVerticalScroller = true
+        scrollerStyle = .overlay
+        autohidesScrollers = true
+        allowsMagnification = true
+        minMagnification = 1
+        maxMagnification = 5
+
+        let photoView = NSImageView(image: NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height)))
+        photoView.imageScaling = .scaleProportionallyUpOrDown
+        photoView.setAccessibilityLabel(name)
+        let reset = NSClickGestureRecognizer(target: self, action: #selector(resetZoom))
+        reset.numberOfClicksRequired = 2
+        photoView.addGestureRecognizer(reset)
+        documentView = photoView
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    override func tile() {
+        super.tile()
+        guard let documentView, documentView.frame.size != contentView.frame.size else { return }
+        // The unscaled document fills the viewport so a magnification of 1 always fits the photo.
+        documentView.setFrameSize(contentView.frame.size)
+    }
+
+    func zoom(by multiplier: CGFloat) {
+        let bounds = contentView.bounds
+        setMagnification(magnification * multiplier, centeredAt: NSPoint(x: bounds.midX, y: bounds.midY))
+    }
+
+    @objc func resetZoom() {
+        magnification = minMagnification
+    }
+}
