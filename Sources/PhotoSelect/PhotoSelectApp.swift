@@ -402,6 +402,7 @@ struct PhotoPreview: View {
     let photo: Photo
     var maxPixels = 2400
     var showsName = true
+    var allowsZoom = false
     @State private var image: CGImage?
     @State private var failed = false
 
@@ -409,10 +410,14 @@ struct PhotoPreview: View {
         VStack(spacing: 12) {
             Group {
                 if let image {
-                    Image(decorative: image, scale: 1, orientation: .up)
-                        .resizable()
-                        .scaledToFit()
-                        .accessibilityLabel(photo.name)
+                    if allowsZoom {
+                        ZoomablePhoto(image: image, name: photo.name)
+                    } else {
+                        Image(decorative: image, scale: 1, orientation: .up)
+                            .resizable()
+                            .scaledToFit()
+                            .accessibilityLabel(photo.name)
+                    }
                 } else if failed {
                     Text("Не удалось показать фото").foregroundStyle(.secondary)
                 } else {
@@ -440,5 +445,61 @@ struct PhotoPreview: View {
             image = thumbnail
             failed = thumbnail == nil
         }
+    }
+}
+
+private struct ZoomablePhoto: View {
+    let image: CGImage
+    let name: String
+    @State private var zoom: CGFloat = 1
+    @State private var offset: CGSize = .zero
+    @GestureState private var pinch: CGFloat = 1
+    @GestureState private var drag: CGSize = .zero
+
+    var body: some View {
+        GeometryReader { geometry in
+            let viewport = geometry.size
+            let fit = min(viewport.width / CGFloat(image.width), viewport.height / CGFloat(image.height))
+            let imageSize = CGSize(width: CGFloat(image.width) * fit, height: CGFloat(image.height) * fit)
+            let scale = clampedZoom(zoom * pinch)
+            let position = boundedOffset(drag, at: scale, imageSize: imageSize, viewport: viewport)
+
+            Image(decorative: image, scale: 1, orientation: .up)
+                .resizable()
+                .frame(width: imageSize.width, height: imageSize.height)
+                .scaleEffect(scale)
+                .offset(position)
+                .frame(width: viewport.width, height: viewport.height)
+                .clipped()
+                .contentShape(Rectangle())
+                .accessibilityLabel(name)
+                .gesture(MagnificationGesture()
+                    .updating($pinch) { value, state, _ in state = value }
+                    .onEnded { value in
+                        let scale = clampedZoom(zoom * value)
+                        offset = boundedOffset(.zero, at: scale, imageSize: imageSize, viewport: viewport)
+                        zoom = scale
+                    })
+                .simultaneousGesture(DragGesture()
+                    .updating($drag) { value, state, _ in state = value.translation }
+                    .onEnded { value in
+                        offset = boundedOffset(value.translation, at: zoom, imageSize: imageSize, viewport: viewport)
+                    }, including: zoom > 1 ? .all : .none)
+                .onTapGesture(count: 2) {
+                    zoom = 1
+                    offset = .zero
+                }
+        }
+    }
+
+    private func clampedZoom(_ scale: CGFloat) -> CGFloat {
+        min(max(scale, 1), 5)
+    }
+
+    private func boundedOffset(_ translation: CGSize, at scale: CGFloat, imageSize: CGSize, viewport: CGSize) -> CGSize {
+        let xLimit = max(0, (imageSize.width * scale - viewport.width) / 2)
+        let yLimit = max(0, (imageSize.height * scale - viewport.height) / 2)
+        return CGSize(width: min(max(offset.width + translation.width, -xLimit), xLimit),
+                      height: min(max(offset.height + translation.height, -yLimit), yLimit))
     }
 }

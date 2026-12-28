@@ -11,18 +11,13 @@ struct MatchReview: View {
     @State private var selections: [URL: Set<URL>] = [:]
     @State private var staged: [URL: TrashBatch] = [:]
     @State private var plan: CleanupPlan?
-    @State private var enlarged: Photo?
+    @State private var enlargedIndex: Int?
 
     var body: some View {
         if let plan {
             CleanupSheet(plan: plan, cancelTitle: "Назад", onConfirm: { onConfirm(plan) }, onCancel: { self.plan = nil })
-        } else if let enlarged {
-            VStack {
-                PhotoPreview(photo: enlarged)
-                Button("К группе") { self.enlarged = nil }.keyboardShortcut(.cancelAction)
-            }
-            .padding(20)
-            .frame(width: 760, height: 550)
+        } else if let enlargedIndex {
+            enlargedPreview(result.groups[groupIndex], at: enlargedIndex)
         } else {
             VStack(alignment: .leading, spacing: 12) {
                 Text(kind == .duplicates ? "Точные дубликаты" : "Похожие снимки")
@@ -55,6 +50,30 @@ struct MatchReview: View {
         }
     }
 
+    private func enlargedPreview(_ group: PhotoGroup, at index: Int) -> some View {
+        let photo = group.photos[index]
+        return VStack {
+            PhotoPreview(photo: photo, maxPixels: 3200, allowsZoom: true).id(photo.id)
+            HStack {
+                Button { enlargedIndex = index - 1 } label: { Image(systemName: "chevron.left") }
+                    .accessibilityLabel("Предыдущий снимок")
+                    .help("Предыдущий снимок (←)")
+                    .keyboardShortcut(.leftArrow, modifiers: [])
+                    .disabled(index == 0)
+                Text("\(index + 1) / \(group.photos.count)").monospacedDigit()
+                Button { enlargedIndex = index + 1 } label: { Image(systemName: "chevron.right") }
+                    .accessibilityLabel("Следующий снимок")
+                    .help("Следующий снимок (→)")
+                    .keyboardShortcut(.rightArrow, modifiers: [])
+                    .disabled(index == group.photos.count - 1)
+                Spacer()
+                Button("К группе") { enlargedIndex = nil }.keyboardShortcut(.cancelAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 760, height: 550)
+    }
+
     private func groupContent(_ group: PhotoGroup) -> some View {
         let kept = selections[group.id] ?? group.initialSelection(for: kind)
         let protected = group.protectedIDs
@@ -81,7 +100,8 @@ struct MatchReview: View {
             }
             ScrollView {
                 LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
-                    ForEach(group.photos) { photo in
+                    ForEach(group.photos.indices, id: \.self) { index in
+                        let photo = group.photos[index]
                         VStack(alignment: .trailing, spacing: 4) {
                             card(photo, kept: kept.contains(photo.id), protected: protected.contains(photo.id)) {
                                 var updated = kept
@@ -97,7 +117,7 @@ struct MatchReview: View {
                             }
                             .disabled(kind == .duplicates && !protected.isEmpty)
                             Button {
-                                enlarged = photo
+                                enlargedIndex = index
                             } label: {
                                 Label("Увеличить", systemImage: "magnifyingglass")
                             }
