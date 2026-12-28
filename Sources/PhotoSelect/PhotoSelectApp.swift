@@ -137,11 +137,7 @@ private struct ContentView: View {
         } else if busy {
             ProgressView(loading ? "Открываем папку…" : "Переносим фото в Корзину…")
         } else if let index = selectedIndex {
-            let photo = photos[index]
-            PhotoPreview(photo: photo, maxPixels: 3200, allowsZoom: true) {
-                reviewSheet = .cleanup(CleanupPlan(singlePhoto: photo))
-            }
-            .id(photo.id)
+            PhotoPreview(photo: photos[index], maxPixels: 3200, allowsZoom: true).id(photos[index].id)
         } else if photos.isEmpty {
             Text(folder == nil ? "Откройте папку с фотографиями" : "В папке нет фотографий")
                 .foregroundStyle(.secondary)
@@ -167,6 +163,17 @@ private struct ContentView: View {
                     Text("\(index + 1) / \(photos.count)").monospacedDigit()
                 }
                 Spacer()
+                Button(role: .destructive) {
+                    if let index = selectedIndex {
+                        reviewSheet = .cleanup(CleanupPlan(singlePhoto: photos[index]))
+                    }
+                } label: {
+                    Label("Удалить", systemImage: "trash")
+                        .labelStyle(.titleAndIcon)
+                }
+                .help("Переместить текущий снимок в Корзину")
+                .accessibilityLabel("Переместить текущий снимок в Корзину")
+                .disabled(selectedIndex == nil)
                 Button {
                     if let index = selectedIndex { photos[index].keep.toggle() }
                 } label: {
@@ -297,9 +304,11 @@ private struct ContentView: View {
         reviewSheet = nil
         Task {
             let result = await clean(plan)
-            notice = result.failures.isEmpty
-                ? Notice(title: "Фото в Корзине", message: "Перемещено: \(result.moved.count).")
-                : Notice(title: "Не все фото удалось переместить", message: result.failureMessage)
+            if !result.failures.isEmpty {
+                notice = Notice(title: "Не все фото удалось переместить", message: result.failureMessage)
+            } else if plan.showsSuccessNotice {
+                notice = Notice(title: "Фото в Корзине", message: "Перемещено: \(result.moved.count).")
+            }
         }
     }
 
@@ -342,6 +351,7 @@ private enum ReviewSheet: Identifiable {
 struct CleanupPlan: Sendable {
     let batches: [TrashBatch]
     let explanation: String
+    private(set) var showsSuccessNotice = true
     var photos: [Photo] { batches.flatMap(\.photos) }
 
     init(photos: [Photo], rule: CleanupRule) {
@@ -356,6 +366,7 @@ struct CleanupPlan: Sendable {
 
     init(singlePhoto photo: Photo) {
         batches = [TrashBatch(photos: [photo])]
+        showsSuccessNotice = false
         explanation = photo.keep
             ? "Снимок отмечен «Оставить». При подтверждении в Корзину попадёт только этот снимок."
             : "В Корзину попадёт только текущий снимок."
@@ -429,7 +440,6 @@ struct PhotoPreview: View {
     var maxPixels = 2400
     var showsName = true
     var allowsZoom = false
-    var onTrash: (() -> Void)? = nil
     @State private var image: CGImage?
     @State private var failed = false
 
@@ -452,18 +462,7 @@ struct PhotoPreview: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            if showsName {
-                HStack {
-                    Text(photo.name).lineLimit(1).truncationMode(.middle)
-                    if let onTrash {
-                        Button(role: .destructive, action: onTrash) {
-                            Image(systemName: "trash")
-                        }
-                        .help("Переместить текущий снимок в Корзину")
-                        .accessibilityLabel("Переместить текущий снимок в Корзину")
-                    }
-                }
-            }
+            if showsName { Text(photo.name).lineLimit(1).truncationMode(.middle) }
         }
         .padding(showsName ? 16 : 0)
         .task {
