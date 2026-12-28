@@ -10,6 +10,8 @@
     <string>PhotoSelect</string>
     <key>CFBundleIdentifier</key>
     <string>local.photoselect.app</string>
+    <key>CFBundleIconFile</key>
+    <string>PhotoSelect.icns</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleVersion</key>

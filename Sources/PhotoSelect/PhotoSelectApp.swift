@@ -1,16 +1,31 @@
 import AppKit
 import ImageIO
+import OSLog
 import PhotoSelection
 import SwiftUI
 
 @main
 struct PhotoSelectApp: App {
+    @NSApplicationDelegateAdaptor(PhotoSelectDelegate.self) private var delegate
+
     var body: some Scene {
         Window("Фотоотбор", id: "main") {
             ContentView()
                 .frame(minWidth: 760, minHeight: 500)
         }
         .defaultSize(width: 1050, height: 700)
+    }
+}
+
+private final class PhotoSelectDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let bundle = Bundle.main.bundleURL.pathExtension == "app" ? Bundle.main : Bundle.module
+        guard let url = bundle.url(forResource: "PhotoSelect", withExtension: "icns"),
+              let icon = NSImage(contentsOf: url) else {
+            Logger(subsystem: "local.photoselect.app", category: "Launch").error("Could not load the application icon.")
+            return
+        }
+        NSApplication.shared.applicationIconImage = icon
     }
 }
 

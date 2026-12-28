@@ -7,7 +7,10 @@ let package = Package(
     products: [.executable(name: "PhotoSelect", targets: ["PhotoSelect"])],
     targets: [
         .target(name: "PhotoSelection"),
-        .executableTarget(name: "PhotoSelect", dependencies: ["PhotoSelection"]),
+        .executableTarget(
+            name: "PhotoSelect", dependencies: ["PhotoSelection"],
+            resources: [.copy("Resources/PhotoSelect.icns")]
+        ),
         .testTarget(name: "PhotoSelectionTests", dependencies: ["PhotoSelection"]),
     ]
 )
