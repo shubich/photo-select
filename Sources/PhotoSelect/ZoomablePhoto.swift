@@ -1,9 +1,11 @@
 import AppKit
+import PhotoSelection
 import SwiftUI
 
 struct ZoomablePhoto: View {
     let image: CGImage
     let name: String
+    var onRotate: ((PhotoRotation) -> Void)? = nil
     @State private var request: ZoomRequest?
 
     var body: some View {
@@ -25,6 +27,23 @@ struct ZoomablePhoto: View {
                 }
                 Button("По размеру окна") {
                     request = ZoomRequest(multiplier: nil)
+                }
+                if let onRotate {
+                    Divider().frame(height: 16)
+                    Button {
+                        onRotate(.left)
+                    } label: {
+                        Image(systemName: "rotate.left")
+                    }
+                    .help("Повернуть исходный файл влево на 90°")
+                    .accessibilityLabel("Повернуть снимок влево на 90°")
+                    Button {
+                        onRotate(.right)
+                    } label: {
+                        Image(systemName: "rotate.right")
+                    }
+                    .help("Повернуть исходный файл вправо на 90°")
+                    .accessibilityLabel("Повернуть снимок вправо на 90°")
                 }
             }
         }

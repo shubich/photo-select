@@ -49,6 +49,55 @@ final class PhotoSelectionTests: XCTestCase {
         }
     }
 
+    func testRotationPersistsWithoutChangingPixelsOrReviewMarks() throws {
+        try withFolder { folder in
+            let date = "2025:01:02 03:04:05"
+            let url = try makeImage("photo.jpg", in: folder, offset: 0, type: .jpeg, properties: [
+                kCGImagePropertyOrientation: CGImagePropertyOrientation.upMirrored.rawValue,
+                kCGImagePropertyExifDictionary: [kCGImagePropertyExifDateTimeOriginal: date],
+            ])
+            var photo = try Photo(url: url)
+            photo.keep = true
+            photo.rating = 4
+            let source = try XCTUnwrap(CGImageSourceCreateWithURL(url as CFURL, nil))
+            let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+            let pixels = try XCTUnwrap(image.dataProvider?.data) as Data
+
+            let rotated = try photo.rotate(.right)
+            XCTAssertTrue(rotated.keep)
+            XCTAssertEqual(rotated.rating, 4)
+            XCTAssertNoThrow(try rotated.verifyUnchanged())
+            XCTAssertThrowsError(try photo.verifyUnchanged())
+            let saved = try XCTUnwrap(CGImageSourceCreateWithURL(url as CFURL, nil))
+            let properties = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(saved, 0, nil) as? [CFString: Any])
+            XCTAssertEqual(properties[kCGImagePropertyOrientation] as? UInt32, CGImagePropertyOrientation.rightMirrored.rawValue)
+            let exif = properties[kCGImagePropertyExifDictionary] as? [CFString: Any]
+            XCTAssertEqual(exif?[kCGImagePropertyExifDateTimeOriginal] as? String, date)
+            let savedImage = try XCTUnwrap(CGImageSourceCreateImageAtIndex(saved, 0, nil))
+            XCTAssertEqual(try XCTUnwrap(savedImage.dataProvider?.data) as Data, pixels)
+
+            _ = try Photo(url: url).rotate(.left)
+            let restored = try XCTUnwrap(CGImageSourceCreateWithURL(url as CFURL, nil))
+            let original = CGImageSourceCopyPropertiesAtIndex(restored, 0, nil) as? [CFString: Any]
+            XCTAssertEqual(original?[kCGImagePropertyOrientation] as? UInt32, CGImagePropertyOrientation.upMirrored.rawValue)
+        }
+    }
+
+    func testRotationLeavesUnsupportedOrChangedFilesUntouched() throws {
+        try withFolder { folder in
+            let bmp = try makeImage("photo.bmp", in: folder, offset: 0, type: .bmp)
+            let before = try Data(contentsOf: bmp)
+            XCTAssertThrowsError(try Photo(url: bmp).rotate(.left))
+            XCTAssertEqual(try Data(contentsOf: bmp), before)
+
+            let jpg = try makeImage("photo.jpg", in: folder, offset: 0, type: .jpeg)
+            let stalePhoto = try Photo(url: jpg)
+            try before.write(to: jpg)
+            XCTAssertThrowsError(try stalePhoto.rotate(.right))
+            XCTAssertEqual(try Data(contentsOf: jpg), before)
+        }
+    }
+
     func testExactMatchesUseFileContentsNotNamesOrSizes() throws {
         try withFolder { folder in
             let first = try makeFile("original.jpg", in: folder)
@@ -182,7 +231,9 @@ final class PhotoSelectionTests: XCTestCase {
         }
     }
 
-    private func makeImage(_ name: String, in folder: URL, offset: CGFloat?, type: UTType = .png) throws -> URL {
+    private func makeImage(
+        _ name: String, in folder: URL, offset: CGFloat?, type: UTType = .png, properties: [CFString: Any]? = nil
+    ) throws -> URL {
         let context = try XCTUnwrap(CGContext(
             data: nil, width: 256, height: 256, bitsPerComponent: 8, bytesPerRow: 0,
             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
@@ -210,7 +261,7 @@ final class PhotoSelectionTests: XCTestCase {
         }
         let url = folder.appendingPathComponent(name)
         let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, type.identifier as CFString, 1, nil))
-        CGImageDestinationAddImage(destination, try XCTUnwrap(context.makeImage()), nil)
+        CGImageDestinationAddImage(destination, try XCTUnwrap(context.makeImage()), properties as CFDictionary?)
         XCTAssertTrue(CGImageDestinationFinalize(destination))
         return url
     }

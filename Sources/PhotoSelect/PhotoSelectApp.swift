@@ -40,19 +40,21 @@ private struct ContentView: View {
     @State private var photos: [Photo] = []
     @State private var selection: URL?
     @State private var previewResolution: (id: URL, text: String?)?
+    @State private var previewRevision = 0
     @State private var mode: CleanupMode = .unmarked
     @State private var threshold = 2
     @State private var reviewSheet: ReviewSheet?
     @State private var notice: Notice?
     @State private var loading = false
     @State private var cleaning = false
+    @State private var rotating = false
     @State private var scanActivity: ScanActivity?
 
     private var selectedIndex: Int? { photos.firstIndex { $0.id == selection } }
     private var activeRule: CleanupRule { mode == .unmarked ? .unmarked : .ratedAtMost(threshold) }
     private var candidates: [Photo] { activeRule.candidates(in: photos) }
     private var keptCount: Int { photos.filter(\.keep).count }
-    private var busy: Bool { loading || cleaning || scanActivity != nil }
+    private var busy: Bool { loading || cleaning || rotating || scanActivity != nil }
 
     var body: some View {
         HSplitView {
@@ -143,14 +145,17 @@ private struct ContentView: View {
                 ProgressView(scanActivity.title)
                 Button("Отменить поиск", action: scanActivity.cancel)
             }
+        } else if rotating {
+            ProgressView("Сохраняем поворот снимка…")
         } else if busy {
             ProgressView(loading ? "Открываем папку…" : "Переносим фото в Корзину…")
         } else if let index = selectedIndex {
             let photo = photos[index]
-            PhotoPreview(photo: photo, maxPixels: 3200, showsName: false, allowsZoom: true) { resolution in
+            PhotoPreview(photo: photo, maxPixels: 3200, showsName: false, allowsZoom: true, onRotate: rotateSelectedPhoto) { resolution in
                 previewResolution = (photo.id, resolution)
             }
             .id(photo.id)
+            .id(previewRevision)
         } else if photos.isEmpty {
             Text(folder == nil ? "Откройте папку с фотографиями" : "В папке нет фотографий")
                 .foregroundStyle(.secondary)
@@ -304,6 +309,24 @@ private struct ContentView: View {
         guard !busy, reviewSheet == nil, notice == nil, let index = selectedIndex else { return false }
         reviewSheet = .cleanup(CleanupPlan(singlePhoto: photos[index]))
         return true
+    }
+
+    private func rotateSelectedPhoto(_ direction: PhotoRotation) {
+        guard !busy, let index = selectedIndex else { return }
+        let photo = photos[index]
+        rotating = true
+        Task {
+            defer { rotating = false }
+            do {
+                photos[index] = try await Task.detached(priority: .userInitiated) {
+                    try photo.rotate(direction)
+                }.value
+                previewResolution = nil
+                previewRevision += 1
+            } catch {
+                notice = Notice(title: "Не удалось повернуть снимок", message: error.localizedDescription)
+            }
+        }
     }
 
     private func scan(_ kind: MatchKind) {
@@ -486,6 +509,7 @@ struct PhotoPreview: View {
     var maxPixels = 2400
     var showsName = true
     var allowsZoom = false
+    var onRotate: ((PhotoRotation) -> Void)? = nil
     var onResolution: ((String?) -> Void)? = nil
     @State private var image: CGImage?
     @State private var failed = false
@@ -495,7 +519,7 @@ struct PhotoPreview: View {
             Group {
                 if let image {
                     if allowsZoom {
-                        ZoomablePhoto(image: image, name: photo.name)
+                        ZoomablePhoto(image: image, name: photo.name, onRotate: onRotate)
                     } else {
                         Image(decorative: image, scale: 1, orientation: .up)
                             .resizable()

@@ -1,5 +1,11 @@
 import Foundation
+import ImageIO
+import OSLog
 import UniformTypeIdentifiers
+
+public enum PhotoRotation: Sendable {
+    case left, right
+}
 
 public struct Photo: Identifiable, Sendable {
     public var id: URL { url }
@@ -26,13 +32,75 @@ public struct Photo: Identifiable, Sendable {
         }
     }
 
+    public func rotate(_ direction: PhotoRotation) throws -> Photo {
+        try verifyUnchanged()
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let type = CGImageSourceGetType(source),
+              CGImageSourceGetStatus(source) == .statusComplete,
+              CGImageSourceGetCount(source) == 1,
+              CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete,
+              let sourceOrientation = Self.orientation(of: source) else {
+            throw FileError.unsupportedRotation
+        }
+
+        let orientations: [CGImagePropertyOrientation] = [.up, .right, .down, .left,
+                                                           .upMirrored, .rightMirrored, .downMirrored, .leftMirrored]
+        guard let index = orientations.firstIndex(of: sourceOrientation) else { throw FileError.unsupportedRotation }
+        let offset = direction == .right ? 1 : 3
+        let orientation = orientations[(index / 4) * 4 + (index + offset) % 4]
+        let manager = FileManager.default
+        let staging = try manager.url(for: .itemReplacementDirectory, in: .userDomainMask,
+                                      appropriateFor: url, create: true)
+        defer {
+            do {
+                try manager.removeItem(at: staging)
+            } catch {
+                Logger(subsystem: "local.photoselect.app", category: "Rotation")
+                    .error("Could not remove the image replacement directory: \(error.localizedDescription)")
+            }
+        }
+        let replacement = staging.appendingPathComponent(name)
+        guard let destination = CGImageDestinationCreateWithURL(replacement as CFURL, type, 1, nil) else {
+            throw FileError.unsupportedRotation
+        }
+        var copyError: Unmanaged<CFError>?
+        let options = [kCGImageDestinationOrientation: orientation.rawValue] as CFDictionary
+        guard CGImageDestinationCopyImageSource(destination, source, options, &copyError) else {
+            if let copyError { throw copyError.takeRetainedValue() as Error }
+            throw FileError.unsupportedRotation
+        }
+        guard let output = CGImageSourceCreateWithURL(replacement as CFURL, nil),
+              CGImageSourceGetType(output) == type,
+              CGImageSourceGetStatus(output) == .statusComplete,
+              CGImageSourceGetCount(output) == 1,
+              Self.orientation(of: output) == orientation else {
+            throw FileError.rotationNotSaved
+        }
+
+        try verifyUnchanged()
+        _ = try manager.replaceItemAt(url, withItemAt: replacement)
+        var updated = try Photo(url: url)
+        updated.keep = keep
+        updated.rating = rating
+        return updated
+    }
+
+    private static func orientation(of source: CGImageSource) -> CGImagePropertyOrientation? {
+        guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] else { return nil }
+        guard let value = properties[kCGImagePropertyOrientation] else { return .up }
+        guard let rawValue = value as? UInt32 else { return nil }
+        return CGImagePropertyOrientation(rawValue: rawValue)
+    }
+
     private enum FileError: LocalizedError {
-        case notRegularFile, changed
+        case notRegularFile, changed, unsupportedRotation, rotationNotSaved
 
         var errorDescription: String? {
             switch self {
             case .notRegularFile: return "Это не обычный файл."
             case .changed: return "Файл изменился после открытия папки."
+            case .unsupportedRotation: return "Этот снимок нельзя повернуть без перекодирования."
+            case .rotationNotSaved: return "Не удалось проверить сохранённый поворот. Исходный файл не изменён."
             }
         }
     }
