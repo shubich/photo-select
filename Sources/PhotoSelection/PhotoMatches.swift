@@ -15,6 +15,11 @@ public struct PhotoGroup: Identifiable, Sendable {
 
     public var protectedIDs: Set<URL> { Set(photos.filter(\.keep).map(\.id)) }
 
+    public func removingMovedPhotos(_ moved: Set<URL>) -> PhotoGroup? {
+        let remaining = photos.filter { !moved.contains($0.id) }
+        return remaining.count > 1 ? PhotoGroup(photos: remaining) : nil
+    }
+
     public func initialSelection(for kind: MatchKind) -> Set<URL> {
         let protected = protectedIDs
         guard kind == .duplicates, protected.isEmpty else { return protected }

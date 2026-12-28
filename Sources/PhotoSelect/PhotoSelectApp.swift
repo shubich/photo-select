@@ -90,7 +90,8 @@ private struct ContentView: View {
             case .cleanup(let plan):
                 CleanupSheet(plan: plan, onConfirm: { confirm(plan) }, onCancel: { reviewSheet = nil })
             case .matches(let kind, let result):
-                MatchReview(kind: kind, result: result, onConfirm: confirm, onClose: { reviewSheet = nil })
+                MatchReview(kind: kind, result: result, onConfirm: confirm, onCleanGroup: clean,
+                            onClose: { reviewSheet = nil })
             case .integrity(let result):
                 IntegrityReview(result: result, onConfirm: confirm, onClose: { reviewSheet = nil })
             }
@@ -290,34 +291,33 @@ private struct ContentView: View {
 
     private func confirm(_ plan: CleanupPlan) {
         reviewSheet = nil
-        clean(plan)
+        Task {
+            let result = await clean(plan)
+            notice = result.failures.isEmpty
+                ? Notice(title: "Фото в Корзине", message: "Перемещено: \(result.moved.count).")
+                : Notice(title: "Не все фото удалось переместить", message: result.failureMessage)
+        }
     }
 
-    private func clean(_ plan: CleanupPlan) {
+    private func clean(_ plan: CleanupPlan) async -> CleanupResult {
         cleaning = true
-        Task {
-            let result = await Task.detached(priority: .userInitiated) {
-                var moved = Set<URL>()
-                var failures: [String] = []
-                for batch in plan.batches {
-                    let result = batch.moveToTrash()
-                    moved.formUnion(result.moved)
-                    failures.append(contentsOf: result.failures)
-                }
-                return (moved, failures)
-            }.value
-            let previousIndex = selectedIndex ?? 0
-            photos.removeAll { result.0.contains($0.id) }
-            if selectedIndex == nil {
-                selection = photos.isEmpty ? nil : photos[min(previousIndex, photos.count - 1)].id
+        defer { cleaning = false }
+        let result = await Task.detached(priority: .userInitiated) {
+            var moved = Set<URL>()
+            var failures: [String] = []
+            for batch in plan.batches {
+                let result = batch.moveToTrash()
+                moved.formUnion(result.moved)
+                failures.append(contentsOf: result.failures)
             }
-            cleaning = false
-            let details = result.1.prefix(5).joined(separator: "\n")
-            notice = result.1.isEmpty
-                ? Notice(title: "Фото в Корзине", message: "Перемещено: \(result.0.count).")
-                : Notice(title: "Не все фото удалось переместить",
-                         message: "В Корзине: \(result.0.count). Не перемещено: \(result.1.count).\n\n\(details)")
+            return CleanupResult(moved: moved, failures: failures)
+        }.value
+        let previousIndex = selectedIndex ?? 0
+        photos.removeAll { result.moved.contains($0.id) }
+        if selectedIndex == nil {
+            selection = photos.isEmpty ? nil : photos[min(previousIndex, photos.count - 1)].id
         }
+        return result
     }
 }
 
@@ -356,9 +356,24 @@ struct CleanupPlan: Sendable {
         explanation = "В список вошли только снимки из добавленных групп. В этих группах останется фото: \(retained)."
     }
 
+    init(similarGroup batch: TrashBatch) {
+        batches = [batch]
+        explanation = "В список вошли неотмеченные снимки текущей группы. В группе останется фото: \(batch.retained.count)."
+    }
+
     init(suspectPhotos: [Photo]) {
         batches = [TrashBatch(photos: suspectPhotos)]
         explanation = "В списке только подозрительные снимки, которые вы вручную отметили для переноса в Корзину."
+    }
+}
+
+struct CleanupResult: Sendable {
+    let moved: Set<URL>
+    let failures: [String]
+
+    var failureMessage: String {
+        let details = failures.prefix(5).joined(separator: "\n")
+        return "В Корзине: \(moved.count). Не перемещено: \(failures.count).\n\n\(details)"
     }
 }
 

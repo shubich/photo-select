@@ -98,6 +98,20 @@ final class PhotoSelectionTests: XCTestCase {
         }
     }
 
+    func testSimilarGroupRetryExcludesAlreadyMovedPhotos() throws {
+        try withFolder { folder in
+            let moved = try makeFile("moved.jpg", in: folder)
+            let kept = try makeFile("kept.jpg", in: folder)
+            let failed = try makeFile("failed.jpg", in: folder)
+            let group = PhotoGroup(photos: try [moved, kept, failed].map(Photo.init(url:)))
+
+            let remaining = try XCTUnwrap(group.removingMovedPhotos([moved]))
+            let retry = try XCTUnwrap(remaining.cleanup(keeping: [kept], for: .similar))
+            XCTAssertEqual(retry.photos.map(\.id), [failed])
+            XCTAssertEqual(retry.retained.map(\.id), [kept])
+        }
+    }
+
     func testCleanupLeavesGroupAloneIfRetainedPhotoDisappears() throws {
         try withFolder { folder in
             let kept = try makeFile("kept.jpg", in: folder)
