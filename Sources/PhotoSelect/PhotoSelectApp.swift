@@ -78,11 +78,12 @@ private struct ContentView: View {
         }
         .background(WindowFullScreen(isFullScreen: $isFullScreen, request: fullScreenRequest))
         .background(WindowKeyMonitor { key, isRepeat in
-            switch key {
-            case NSLeftArrowFunctionKey, NSRightArrowFunctionKey:
-                guard fullScreenIndex != nil, reviewSheet == nil, notice == nil else { return false }
-                if !busy { step(key == NSLeftArrowFunctionKey ? -1 : 1) }
+            if let offset = photoStep(for: key) {
+                guard !photos.isEmpty, reviewSheet == nil, notice == nil else { return false }
+                if !busy { step(offset) }
                 return true
+            }
+            switch key {
             case 0x1B: // Escape
                 guard isFullScreen, reviewSheet == nil, notice == nil else { return false }
                 if !isRepeat { toggleFullScreen() }
@@ -338,8 +339,7 @@ private struct ContentView: View {
                   systemImage: previous ? "chevron.left" : "chevron.right")
                 .labelStyle(.iconOnly)
         }
-        .help(previous ? "Предыдущее фото (←)" : "Следующее фото (→)")
-        .keyboardShortcut(previous ? .leftArrow : .rightArrow, modifiers: [])
+        .help(previous ? "Предыдущее фото (← / ↑)" : "Следующее фото (→ / ↓)")
         .disabled(photos.isEmpty || selectedIndex == (previous ? 0 : photos.count - 1))
     }
 

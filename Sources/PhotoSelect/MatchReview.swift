@@ -71,12 +71,12 @@ struct MatchReview: View {
             HStack {
                 Button { stepPreview(by: -1, count: group.photos.count) } label: { Image(systemName: "chevron.left") }
                     .accessibilityLabel("Предыдущий снимок")
-                    .help("Предыдущий снимок (←)")
+                    .help("Предыдущий снимок (← / ↑)")
                     .disabled(index == 0)
                 Text("\(index + 1) / \(group.photos.count)").monospacedDigit()
                 Button { stepPreview(by: 1, count: group.photos.count) } label: { Image(systemName: "chevron.right") }
                     .accessibilityLabel("Следующий снимок")
-                    .help("Следующий снимок (→)")
+                    .help("Следующий снимок (→ / ↓)")
                     .disabled(index == group.photos.count - 1)
                 Spacer()
                 Button("К группе") { enlargedIndex = nil }.keyboardShortcut(.cancelAction)
@@ -85,11 +85,8 @@ struct MatchReview: View {
         .padding(20)
         .frame(width: 760, height: 550)
         .background(WindowKeyMonitor { key, _ in
-            switch key {
-            case NSLeftArrowFunctionKey: stepPreview(by: -1, count: group.photos.count)
-            case NSRightArrowFunctionKey: stepPreview(by: 1, count: group.photos.count)
-            default: return false
-            }
+            guard let offset = photoStep(for: key) else { return false }
+            stepPreview(by: offset, count: group.photos.count)
             return true
         })
     }

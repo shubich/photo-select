@@ -1,6 +1,14 @@
 import AppKit
 import SwiftUI
 
+func photoStep(for key: Int) -> Int? {
+    switch key {
+    case NSLeftArrowFunctionKey, NSUpArrowFunctionKey: return -1
+    case NSRightArrowFunctionKey, NSDownArrowFunctionKey: return 1
+    default: return nil
+    }
+}
+
 struct WindowKeyMonitor: NSViewRepresentable {
     let handle: (_ key: Int, _ isRepeat: Bool) -> Bool
 
