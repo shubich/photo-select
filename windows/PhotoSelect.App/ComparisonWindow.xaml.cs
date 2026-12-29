@@ -13,6 +13,7 @@ public partial class ComparisonWindow : Window
     private readonly SemaphoreSlim decoders = new(2);
     private readonly Pane left;
     private readonly Pane right;
+    private CancellationTokenSource? difference;
 
     public ComparisonWindow(PhotoComparison photos)
     {
@@ -64,6 +65,7 @@ public partial class ComparisonWindow : Window
     {
         _ = Load(left, photos.Reference);
         _ = Load(right, photos.Candidate);
+        _ = UpdateDifferenceAsync();
         PreviousButton.IsEnabled = photos.CanStep(-1);
         NextButton.IsEnabled = photos.CanStep(1);
     }
@@ -74,6 +76,7 @@ public partial class ComparisonWindow : Window
             return;
         pane.Load?.Cancel();
         pane.Photo = photo;
+        pane.Original = null;
         pane.Caption.Text = $"{photo.DisplayName} · {FileSize.Display(photo.Stamp.Length)}";
         pane.Image.Source = null;
         pane.Message.Text = "Открываем снимок…";
@@ -86,9 +89,9 @@ public partial class ComparisonWindow : Window
             {
                 var image = await Task.Run(() => PreviewImage.Read(photo.Path, maxEdge: 3200), request.Token);
                 request.Token.ThrowIfCancellationRequested();
-                pane.Image.Source = image;
+                pane.Original = image;
                 pane.Message.Text = "";
-                Render(pane);
+                _ = UpdateDifferenceAsync();
             }
             finally
             {
@@ -101,12 +104,59 @@ public partial class ComparisonWindow : Window
         catch (Exception error) when (PreviewImage.IsReadError(error))
         {
             if (!request.IsCancellationRequested)
+            {
                 pane.Message.Text = $"Не удалось открыть снимок.\n{error.Message}";
+                _ = UpdateDifferenceAsync();
+            }
         }
         finally
         {
             if (pane.Load == request)
                 pane.Load = null;
+        }
+    }
+
+    private void ToggleDifference(object sender, RoutedEventArgs e) => _ = UpdateDifferenceAsync();
+
+    private async Task UpdateDifferenceAsync()
+    {
+        difference?.Cancel();
+        left.Image.Source = left.Original;
+        right.Image.Source = right.Original;
+        DifferenceStatus.Text = "";
+        Render();
+        if (DifferenceToggle.IsChecked != true)
+            return;
+        if (left.Original is not { } reference || right.Original is not { } candidate)
+        {
+            DifferenceStatus.Text = "Для наложения нужны оба снимка.";
+            return;
+        }
+
+        DifferenceStatus.Text = "Строим наложение…";
+        using var request = new CancellationTokenSource();
+        difference = request;
+        try
+        {
+            var result = await Task.Run(() => DifferencePreview.Render(reference, candidate, request.Token), request.Token);
+            request.Token.ThrowIfCancellationRequested();
+            left.Image.Source = result.Overlay;
+            right.Image.Source = result.Candidate;
+            DifferenceStatus.Text = "Оранжевым показаны отличия от правого кадра.";
+            Render();
+        }
+        catch (OperationCanceledException) when (request.IsCancellationRequested)
+        {
+        }
+        catch (Exception error) when (PreviewImage.IsReadError(error))
+        {
+            if (!request.IsCancellationRequested)
+                DifferenceStatus.Text = $"Не удалось построить наложение: {error.Message}";
+        }
+        finally
+        {
+            if (difference == request)
+                difference = null;
         }
     }
 
@@ -177,6 +227,7 @@ public partial class ComparisonWindow : Window
     {
         left.Load?.Cancel();
         right.Load?.Cancel();
+        difference?.Cancel();
         base.OnClosed(e);
     }
 
@@ -187,6 +238,7 @@ public partial class ComparisonWindow : Window
         public TextBlock Caption { get; } = caption;
         public TextBlock Message { get; } = message;
         public PhotoFile? Photo { get; set; }
+        public BitmapSource? Original { get; set; }
         public CancellationTokenSource? Load { get; set; }
         public Point? Drag { get; set; }
 

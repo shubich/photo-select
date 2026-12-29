@@ -22,8 +22,11 @@
             <Button Click="ZoomOut" AutomationProperties.Name="Уменьшить оба кадра">−</Button>
             <Button Click="Fit">Вписать в окно</Button>
             <Button Click="ZoomIn" AutomationProperties.Name="Увеличить оба кадра">+</Button>
+            <CheckBox x:Name="DifferenceToggle" Click="ToggleDifference" VerticalAlignment="Center"
+                      Margin="6,0,12,0" Content="Наложение отличий" />
             <Button IsCancel="True">Готово</Button>
         </WrapPanel>
+        <TextBlock x:Name="DifferenceStatus" DockPanel.Dock="Bottom" Margin="0,4,0,0" TextWrapping="Wrap" />
         <TextBlock DockPanel.Dock="Bottom" Margin="0,8,0,0" TextWrapping="Wrap"
                    Text="Стрелки меняют правый кадр. Колёсико масштабирует оба кадра, перетаскивание сдвигает их." />
         <Grid>
