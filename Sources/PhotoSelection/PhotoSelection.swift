@@ -27,7 +27,7 @@ public struct Photo: Identifiable, Sendable {
         self.stamp = try FileStamp(url: url)
     }
 
-    private init(url: URL, original: Photo, stamp: FileStamp) {
+    init(url: URL, original: Photo, stamp: FileStamp) {
         self.url = url
         self.stamp = stamp
         copyReview(from: original)

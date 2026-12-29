@@ -124,7 +124,7 @@ struct PhotoCompressionSheet: View {
     let scope: Scope
     let onConfirm: (PhotoResize.Preset, [Photo], Bool) -> Void
     let onCancel: () -> Void
-    @State private var preset: PhotoResize.Preset = .balanced
+    @State private var preset: PhotoResize.Preset? = .balanced
     @State private var keepingOriginals = true
 
     var body: some View {
@@ -136,11 +136,7 @@ struct PhotoCompressionSheet: View {
                 Text("Фото в неподдерживаемых форматах будут пропущены.")
                     .foregroundStyle(.secondary)
             }
-            Picker("Вариант", selection: $preset) {
-                ForEach(PhotoResize.Preset.allCases, id: \.self) { preset in
-                    Text("\(preset.title) — \(preset.rawValue)% от длинной стороны").tag(preset)
-                }
-            }
+            PhotoCompressionPresetPicker("Вариант", selection: $preset)
             Toggle("Оставить оригиналы", isOn: $keepingOriginals)
             Text(keepingOriginals
                  ? "Уменьшенные копии сохранятся рядом с оригиналами."
@@ -152,7 +148,7 @@ struct PhotoCompressionSheet: View {
                 Spacer()
                 Button("Отмена", action: onCancel).keyboardShortcut(.cancelAction)
                 Button(keepingOriginals ? "Сохранить уменьшенные копии" : "Подготовить замену…") {
-                    onConfirm(preset, supported, keepingOriginals)
+                    if let preset { onConfirm(preset, supported, keepingOriginals) }
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(supported.isEmpty)
@@ -160,6 +156,29 @@ struct PhotoCompressionSheet: View {
         }
         .padding(20)
         .frame(width: 460)
+    }
+}
+
+struct PhotoCompressionPresetPicker: View {
+    let title: LocalizedStringKey
+    @Binding var selection: PhotoResize.Preset?
+    let allowsOriginal: Bool
+
+    init(_ title: LocalizedStringKey, selection: Binding<PhotoResize.Preset?>, allowsOriginal: Bool = false) {
+        self.title = title
+        _selection = selection
+        self.allowsOriginal = allowsOriginal
+    }
+
+    var body: some View {
+        Picker(title, selection: $selection) {
+            if allowsOriginal {
+                Text("Без сжатия").tag(nil as PhotoResize.Preset?)
+            }
+            ForEach(PhotoResize.Preset.allCases, id: \.self) { preset in
+                Text("\(preset.title) — \(preset.rawValue)% от длинной стороны").tag(Optional(preset))
+            }
+        }
     }
 }
 

@@ -315,6 +315,7 @@ private struct ContentView: View {
     @State private var restoringFiles = false
     @State private var converting = false
     @State private var resizing = false
+    @State private var removingMetadata = false
     @State private var pendingResize: PendingResize?
     @State private var exporting = false
     @State private var scanActivity: ScanActivity?
@@ -375,7 +376,8 @@ private struct ContentView: View {
     }
     private var keptCount: Int { photos.filter(\.keep).count }
     private var busy: Bool {
-        loading || cleaning || rotating || renaming || restoringFiles || converting || resizing || exporting || scanActivity != nil
+        loading || cleaning || rotating || renaming || restoringFiles || converting || resizing ||
+            removingMetadata || exporting || scanActivity != nil
     }
     private var canCloseFolder: Bool {
         folder != nil && !busy && !refreshInProgress && reviewSheet == nil && notice == nil && !confirmingKeepReset
@@ -506,6 +508,13 @@ private struct ContentView: View {
                                 onConfirm: confirm, onClose: { reviewSheet = nil })
             case .info(let photo):
                 PhotoInfo(photo: photo, onClose: { reviewSheet = nil })
+            case .removeMetadata(let targets):
+                PhotoMetadataRemovalSheet(photos: targets, onConfirm: removeMetadata,
+                                          onCancel: { reviewSheet = nil })
+            case .export(let targets, let scope):
+                PhotoExportSheet(count: targets.count, scope: scope, includesSubfolders: includesSubfolders,
+                                 onContinue: { exportPhotos(targets, options: $0) },
+                                 onCancel: { reviewSheet = nil })
             case .rename(let folder):
                 PhotoRenameSheet(folder: folder, onConfirm: confirmRename, onCancel: { reviewSheet = nil })
             case .journal:
@@ -540,7 +549,7 @@ private struct ContentView: View {
                 if filter == .kept { setFilter(.all) }
                 switch reviewSheet {
                 case .cleanup, .matches, .similarSearch, .seriesQuality, .integrity, .rename, .convert, .resize, .compress,
-                     .resizeComparison:
+                     .resizeComparison, .removeMetadata, .export:
                     reviewSheet = nil
                 default: break
                 }
@@ -696,6 +705,7 @@ private struct ContentView: View {
                         }
                         .disabled(safeMode || !topLevelPhotos.contains(where: HEICConversion.supports))
                         compressionAction(for: photos, scope: .folder)
+                        exportAction(for: photos, scope: .folder)
                         Divider()
                         Button("Журнал файловых операций…", action: showJournal)
                         Divider()
@@ -1028,9 +1038,9 @@ private struct ContentView: View {
                 Button("Сравнить снимки…", action: startComparison)
                     .disabled(targets.isEmpty || browsePhotos.count < 2 || refreshInProgress)
                 seriesQualityAction(for: targets)
-                Button("Экспортировать оригиналы…") { exportPhotos(targets) }
-                    .disabled(safeMode)
+                exportAction(for: targets, scope: .selection)
                 compressionAction(for: targets, scope: .selection)
+                metadataRemovalAction(for: targets)
                 Divider()
                 Button("\(removalDestination.actionTitle)…", role: .destructive) { _ = reviewSelectedPhotos() }
                     .disabled(safeMode)
@@ -1045,6 +1055,22 @@ private struct ContentView: View {
     private func compressionAction(for targets: [Photo], scope: PhotoCompressionSheet.Scope) -> some View {
         Button("Сжать фото…") { reviewSheet = .compress(targets, scope: scope) }
             .disabled(safeMode || !targets.contains(where: PhotoResize.supports))
+    }
+
+    private func metadataRemovalAction(for targets: [Photo]) -> some View {
+        Button {
+            reviewSheet = .removeMetadata(targets)
+        } label: {
+            Label("Удалить метаданные…", systemImage: "eraser")
+        }
+        .disabled(safeMode || busy || refreshInProgress || !targets.contains(where: PhotoMetadataRemoval.supports))
+    }
+
+    private func exportAction(for targets: [Photo], scope: PhotoExportSheet.Scope) -> some View {
+        Button(scope == .folder ? "Экспортировать всю папку…" : "Экспорт…") {
+            reviewSheet = .export(targets, scope: scope)
+        }
+        .disabled(safeMode || busy || refreshInProgress || targets.isEmpty)
     }
 
     private func photoRows(_ entries: [Photo], stacks: [PhotoEventStack]?,
@@ -1328,7 +1354,8 @@ private struct ContentView: View {
                 let canResize = single && PhotoResize.supports(first)
                 let canConvert = targets.contains(where: HEICConversion.supports) &&
                     targets.allSatisfy { $0.url.deletingLastPathComponent() == first.url.deletingLastPathComponent() }
-                if !single || canResize || canConvert { Divider() }
+                Divider()
+                metadataRemovalAction(for: targets)
                 if canResize {
                     Button {
                         prepareResize(first)
@@ -1348,7 +1375,7 @@ private struct ContentView: View {
                     }
                 }
                 if !single {
-                    Button("Экспортировать оригиналы…") { exportPhotos(targets) }
+                    exportAction(for: targets, scope: .selection)
                     compressionAction(for: targets, scope: .selection)
                     Divider()
                     Button("\(removalDestination.actionTitle)…", role: .destructive) { _ = reviewPhotos(targets) }
@@ -1371,8 +1398,10 @@ private struct ContentView: View {
             ProgressView("Конвертируем снимки в JPEG…")
         } else if resizing {
             ProgressView("Сохраняем уменьшенные копии…")
+        } else if removingMetadata {
+            ProgressView("Удаляем метаданные снимков…")
         } else if exporting {
-            ProgressView("Экспортируем оригиналы…")
+            ProgressView("Экспортируем снимки…")
         } else if busy {
             ProgressView(loading ? "Открываем папку…" : "Перемещаем фото…")
         } else if showsPreview, let index = selectedIndex {
@@ -2322,31 +2351,52 @@ private struct ContentView: View {
         }
     }
 
-    private func exportPhotos(_ targets: [Photo]) {
+    private func removeMetadata(_ targets: [Photo]) {
+        reviewSheet = nil
+        guard !busy, !refreshInProgress, !targets.isEmpty, beginFileWrite() else { return }
+        removingMetadata = true
+        Task {
+            defer { removingMetadata = false; fileWriteInProgress = false }
+            let result = await Task.detached(priority: .userInitiated) {
+                PhotoMetadataRemoval.apply(targets)
+            }.value
+            if !result.updated.isEmpty {
+                photos = photos.map { result.updated[$0.id] ?? $0 }
+                previewDetails = nil
+                previewRevision += 1
+            }
+            reportBatch(summary: "Файлов без метаданных: \(result.updated.count).",
+                        failures: result.failures, successTitle: "Метаданные удалены",
+                        failureTitle: "Не все файлы удалось обработать")
+        }
+    }
+
+    private func exportPhotos(_ targets: [Photo], options: PhotoExportOptions) {
         guard !busy, !targets.isEmpty, beginFileWrite() else { return }
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.canCreateDirectories = true
         panel.prompt = "Экспортировать"
-        panel.message = "Выберите папку для копий выбранных оригиналов."
+        panel.message = "Выберите папку для экспортируемых снимков."
         panel.directoryURL = folder?.deletingLastPathComponent()
         guard panel.runModal() == .OK, let destination = panel.url else {
             fileWriteInProgress = false
             return
         }
+        reviewSheet = nil
         exporting = true
         Task {
             defer { exporting = false; fileWriteInProgress = false }
             do {
                 let result = try await Task.detached(priority: .userInitiated) {
-                    try PhotoCopies.export(targets, to: destination)
+                    try PhotoCopies.export(targets, to: destination, options: options)
                 }.value
-                reportBatch(summary: "Экспортировано оригиналов: \(result.copies.count).",
+                reportBatch(summary: "Экспортировано снимков: \(result.copies.count).",
                             failures: result.failures, successTitle: "Экспорт завершён",
                             failureTitle: "При экспорте возникли ошибки")
             } catch {
-                notice = Notice(title: "Не удалось экспортировать оригиналы", message: error.localizedDescription)
+                notice = Notice(title: "Не удалось экспортировать снимки", message: error.localizedDescription)
             }
         }
     }
@@ -2533,6 +2583,8 @@ private enum ReviewSheet: Identifiable {
     case seriesQuality(PhotoSeriesQuality)
     case integrity(IntegrityResult)
     case info(Photo)
+    case removeMetadata([Photo])
+    case export([Photo], scope: PhotoExportSheet.Scope)
     case rename(PhotoRenameFolder)
     case journal
     case convert(HEICConversion)
@@ -2547,6 +2599,8 @@ private enum ReviewSheet: Identifiable {
         case .similarSearch: return "similarSearch"
         case .integrity: return "integrity"
         case .info: return "info"
+        case .removeMetadata: return "removeMetadata"
+        case .export: return "export"
         case .rename: return "rename"
         case .journal: return "journal"
         case .convert: return "convert"

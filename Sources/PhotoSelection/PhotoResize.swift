@@ -20,12 +20,16 @@ public struct PhotoResize: Sendable {
         case balanced = 50
         case compact = 25
 
-        fileprivate var quality: Double {
+        var quality: Double {
             switch self {
             case .highQuality: 0.9
             case .balanced: 0.8
             case .compact: 0.7
             }
+        }
+
+        func targetLongEdge(from pixels: Int) -> Int {
+            max(1, Int((Double(pixels) * Double(rawValue) / 100).rounded()))
         }
     }
 
@@ -86,7 +90,7 @@ public struct PhotoResize: Sendable {
         switch options {
         case .preset(let preset):
             let axis: Axis = original.width >= original.height ? .width : .height
-            let pixels = max(1, Int((Double(original[axis]) * Double(preset.rawValue) / 100).rounded()))
+            let pixels = preset.targetLongEdge(from: original[axis])
             guard let size = targetSize(pixels: pixels, along: axis), size != original else { return nil }
             return size
         case .custom(let pixels, let axis):

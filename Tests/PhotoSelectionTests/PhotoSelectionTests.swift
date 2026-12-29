@@ -1314,6 +1314,204 @@ final class PhotoSelectionTests: XCTestCase {
         }
     }
 
+    func testMetadataRemovalStripsCaptureAndAuthorDataAndKeepsDisplayedSizeAndReview() throws {
+        try withFolder { folder in
+            let xmpPath = "xmp:CreatorTool" as CFString
+            let url = try makePhotoWithMetadata(in: folder)
+            let source = try XCTUnwrap(CGImageSourceCreateWithURL(url as CFURL, nil))
+            let original = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
+            XCTAssertNotNil(original[kCGImagePropertyGPSDictionary])
+            XCTAssertNotNil(original[kCGImagePropertyIPTCDictionary])
+            let originalXMP = try XCTUnwrap(CGImageSourceCopyMetadataAtIndex(source, 0, nil))
+            XCTAssertEqual(CGImageMetadataCopyStringValueWithPath(originalXMP, nil, xmpPath) as String?, "Private tool")
+            let originalImage = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+            let originalPixels = try XCTUnwrap(originalImage.dataProvider?.data) as Data
+
+            var photo = try Photo(url: url)
+            photo.keep = true
+            photo.rating = 4
+            photo.isReviewed = true
+            photo.rotatePreview(.left)
+            let result = PhotoMetadataRemoval.apply([photo])
+            XCTAssertTrue(result.failures.isEmpty, result.failures.joined(separator: "\n"))
+            let updated = try XCTUnwrap(result.updated[photo.id])
+            XCTAssertEqual(updated.url, url)
+            XCTAssertTrue(updated.keep)
+            XCTAssertEqual(updated.rating, 4)
+            XCTAssertTrue(updated.isReviewed)
+            XCTAssertEqual(updated.previewQuarterTurns, 3)
+            XCTAssertNoThrow(try updated.verifyUnchanged())
+            XCTAssertThrowsError(try photo.verifyUnchanged())
+
+            let output = try XCTUnwrap(CGImageSourceCreateWithURL(url as CFURL, nil))
+            let properties = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(output, 0, nil) as? [CFString: Any])
+            XCTAssertEqual(properties[kCGImagePropertyPixelWidth] as? Int, 240)
+            XCTAssertEqual(properties[kCGImagePropertyPixelHeight] as? Int, 160)
+            XCTAssertEqual(properties[kCGImagePropertyOrientation] as? UInt32,
+                           CGImagePropertyOrientation.rightMirrored.rawValue)
+            let cleanedImage = try XCTUnwrap(CGImageSourceCreateImageAtIndex(output, 0, nil))
+            XCTAssertEqual(try XCTUnwrap(cleanedImage.dataProvider?.data) as Data, originalPixels)
+            XCTAssertNil(properties[kCGImagePropertyGPSDictionary])
+            XCTAssertNil(properties[kCGImagePropertyIPTCDictionary])
+            let tiff = properties[kCGImagePropertyTIFFDictionary] as? [CFString: Any]
+            let exif = properties[kCGImagePropertyExifDictionary] as? [CFString: Any]
+            XCTAssertNil(tiff?[kCGImagePropertyTIFFMake])
+            XCTAssertNil(tiff?[kCGImagePropertyTIFFModel])
+            XCTAssertNil(exif?[kCGImagePropertyExifDateTimeOriginal])
+            let xmp = CGImageSourceCopyMetadataAtIndex(output, 0, nil)
+            XCTAssertNil(xmp.flatMap { CGImageMetadataCopyStringValueWithPath($0, nil, xmpPath) })
+        }
+    }
+
+    func testMetadataRemovalBatchLeavesStaleAndMultiFrameFilesUntouched() throws {
+        try withFolder { folder in
+            let png = try makeImage("good.png", in: folder, offset: 0, width: 64, height: 64)
+            let heic = try makeImage("good.heic", in: folder, offset: 0, type: .heic, width: 64, height: 64,
+                properties: [kCGImagePropertyGPSDictionary: [
+                    kCGImagePropertyGPSLatitude: 51.5, kCGImagePropertyGPSLatitudeRef: "N",
+                ]])
+            let tiff = try makeImage("good.tiff", in: folder, offset: 0, type: .tiff, width: 64, height: 64,
+                properties: [kCGImagePropertyTIFFDictionary: [kCGImagePropertyTIFFModel: "Private model"]])
+            let urls = [png, heic, tiff]
+            func properties(of url: URL) throws -> [CFString: Any] {
+                let source = try XCTUnwrap(CGImageSourceCreateWithURL(url as CFURL, nil))
+                return try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
+            }
+            XCTAssertNotNil(try properties(of: heic)[kCGImagePropertyGPSDictionary])
+            let originalTIFF = try properties(of: tiff)[kCGImagePropertyTIFFDictionary] as? [CFString: Any]
+            XCTAssertEqual(originalTIFF?[kCGImagePropertyTIFFModel] as? String, "Private model")
+            let tiffData = try Data(contentsOf: tiff)
+            let stale = try Photo(url: makeImage("changed.png", in: folder, offset: 0))
+            let changedData = Data([1, 2, 3])
+            try changedData.write(to: stale.url)
+
+            let multiURL = folder.appendingPathComponent("pages.tiff")
+            let source = try XCTUnwrap(CGImageSourceCreateWithURL(urls[0] as CFURL, nil))
+            let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+            let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(multiURL as CFURL,
+                                                                           UTType.tiff.identifier as CFString, 2, nil))
+            CGImageDestinationAddImage(destination, image, nil)
+            CGImageDestinationAddImage(destination, image, nil)
+            XCTAssertTrue(CGImageDestinationFinalize(destination))
+            let multiData = try Data(contentsOf: multiURL)
+            let result = PhotoMetadataRemoval.apply(try [stale, Photo(url: multiURL)] + urls.map(Photo.init(url:)))
+            let tiffUpdated = result.updated[tiff] != nil
+            XCTAssertEqual(Set(result.updated.keys).subtracting([tiff]), [png, heic], result.failures.joined(separator: "\n"))
+            XCTAssertEqual(result.failures.count, tiffUpdated ? 2 : 3)
+            XCTAssertNil(try properties(of: heic)[kCGImagePropertyGPSDictionary])
+            if tiffUpdated {
+                let cleanedTIFF = try properties(of: tiff)[kCGImagePropertyTIFFDictionary] as? [CFString: Any]
+                XCTAssertNil(cleanedTIFF?[kCGImagePropertyTIFFModel])
+            } else {
+                XCTAssertTrue(result.failures.contains { $0.hasPrefix("good.tiff:") })
+                XCTAssertEqual(try Data(contentsOf: tiff), tiffData)
+            }
+            XCTAssertEqual(try Data(contentsOf: multiURL), multiData)
+            XCTAssertEqual(try Data(contentsOf: stale.url), changedData)
+        }
+    }
+
+    func testConfiguredExportResizesAndKeepsMetadataOnlyWhenRequested() throws {
+        try withFolder { folder in
+            let url = try makePhotoWithMetadata(in: folder)
+            let photo = try Photo(url: url)
+            let originalBytes = try Data(contentsOf: url)
+            let destination = folder.appendingPathComponent("export", isDirectory: true)
+            try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: false)
+
+            let kept = try PhotoCopies.export([photo], to: destination,
+                                             options: .init(format: .jpeg(quality: 85), compression: .balanced))
+            XCTAssertTrue(kept.failures.isEmpty, kept.failures.joined(separator: "\n"))
+            let keptURL = try XCTUnwrap(kept.copies.first?.url)
+            let keptSource = try XCTUnwrap(CGImageSourceCreateWithURL(keptURL as CFURL, nil))
+            let keptProperties = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(keptSource, 0, nil) as? [CFString: Any])
+            XCTAssertEqual(keptProperties[kCGImagePropertyPixelWidth] as? Int, 120)
+            XCTAssertEqual(keptProperties[kCGImagePropertyPixelHeight] as? Int, 80)
+            XCTAssertEqual(keptProperties[kCGImagePropertyOrientation] as? UInt32, CGImagePropertyOrientation.rightMirrored.rawValue)
+            XCTAssertNotNil(keptProperties[kCGImagePropertyGPSDictionary])
+            XCTAssertNotNil(keptProperties[kCGImagePropertyIPTCDictionary])
+            let keptEXIF = keptProperties[kCGImagePropertyExifDictionary] as? [CFString: Any]
+            XCTAssertEqual(keptEXIF?[kCGImagePropertyExifDateTimeOriginal] as? String, "2025:01:02 03:04:05")
+            let keptXMP = try XCTUnwrap(CGImageSourceCopyMetadataAtIndex(keptSource, 0, nil))
+            XCTAssertEqual(CGImageMetadataCopyStringValueWithPath(keptXMP, nil, "xmp:CreatorTool" as CFString)
+                               as String?, "Private tool")
+
+            let stripped = try PhotoCopies.export([photo], to: destination,
+                                                 options: .init(format: .jpeg(quality: 85), compression: .balanced,
+                                                                includesMetadata: false))
+            XCTAssertTrue(stripped.failures.isEmpty, stripped.failures.joined(separator: "\n"))
+            let privateURL = try XCTUnwrap(stripped.copies.first?.url)
+            XCTAssertNotEqual(keptURL, privateURL)
+            let privateSource = try XCTUnwrap(CGImageSourceCreateWithURL(privateURL as CFURL, nil))
+            let privateProperties = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(privateSource, 0, nil) as? [CFString: Any])
+            XCTAssertEqual(privateProperties[kCGImagePropertyPixelWidth] as? Int, 80)
+            XCTAssertEqual(privateProperties[kCGImagePropertyPixelHeight] as? Int, 120)
+            XCTAssertNil(privateProperties[kCGImagePropertyGPSDictionary])
+            XCTAssertEqual(try Data(contentsOf: url), originalBytes)
+        }
+    }
+
+    func testConfiguredExportCanConvertFormatWithoutChangingResolution() throws {
+        try withFolder { folder in
+            let photo = try Photo(url: makeImage("image.png", in: folder, offset: 0, width: 81, height: 40))
+            let destination = folder.appendingPathComponent("export", isDirectory: true)
+            try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: false)
+            let result = try PhotoCopies.export([photo], to: destination,
+                                               options: .init(format: .jpeg(quality: 70)))
+            XCTAssertTrue(result.failures.isEmpty, result.failures.joined(separator: "\n"))
+            let copy = try XCTUnwrap(result.copies.first)
+            XCTAssertEqual(copy.url.pathExtension, "jpg")
+            let output = try XCTUnwrap(CGImageSourceCreateWithURL(copy.url as CFURL, nil))
+            XCTAssertEqual(CGImageSourceGetType(output) as String?, UTType.jpeg.identifier)
+            let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(output, 0, nil))
+            XCTAssertEqual(image.width, 81)
+            XCTAssertEqual(image.height, 40)
+            XCTAssertNoThrow(try photo.verifyUnchanged())
+        }
+    }
+
+    func testExportWithoutMetadataKeepsOriginalPixelsWithoutCompression() throws {
+        try withFolder { folder in
+            let url = try makePhotoWithMetadata(in: folder)
+            let photo = try Photo(url: url)
+            let destination = folder.appendingPathComponent("export", isDirectory: true)
+            try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: false)
+            let before = try XCTUnwrap(CGImageSourceCreateWithURL(url as CFURL, nil))
+            let beforeImage = try XCTUnwrap(CGImageSourceCreateImageAtIndex(before, 0, nil))
+            let pixels = try XCTUnwrap(beforeImage.dataProvider?.data)
+            let result = try PhotoCopies.export([photo], to: destination,
+                                                options: .init(includesMetadata: false))
+            XCTAssertTrue(result.failures.isEmpty, result.failures.joined(separator: "\n"))
+            let copy = try XCTUnwrap(result.copies.first)
+            let after = try XCTUnwrap(CGImageSourceCreateWithURL(copy.url as CFURL, nil))
+            let afterImage = try XCTUnwrap(CGImageSourceCreateImageAtIndex(after, 0, nil))
+            let properties = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(after, 0, nil) as? [CFString: Any])
+            XCTAssertEqual(try XCTUnwrap(afterImage.dataProvider?.data) as Data, pixels as Data)
+            XCTAssertNil(properties[kCGImagePropertyGPSDictionary])
+            XCTAssertNoThrow(try photo.verifyUnchanged())
+        }
+    }
+
+    func testExportCompressionScalesEachPhotoByTheSharedPreset() throws {
+        try withFolder { folder in
+            let photos = try [
+                makeImage("wide.png", in: folder, offset: 0, width: 320, height: 160),
+                makeImage("tall.png", in: folder, offset: 0, width: 64, height: 128),
+            ].map(Photo.init(url:))
+            let destination = folder.appendingPathComponent("export", isDirectory: true)
+            try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: false)
+            let copies = try PhotoCopies.export(photos, to: destination, options: .init(compression: .compact))
+            XCTAssertTrue(copies.failures.isEmpty, copies.failures.joined(separator: "\n"))
+            XCTAssertEqual(copies.copies.map(\.name), photos.map(\.name))
+            for (copy, expected) in zip(copies.copies, [(80, 40), (16, 32)]) {
+                let source = try XCTUnwrap(CGImageSourceCreateWithURL(copy.url as CFURL, nil))
+                let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+                XCTAssertEqual(image.width, expected.0)
+                XCTAssertEqual(image.height, expected.1)
+            }
+        }
+    }
+
     func testExactMatchesUseFileContentsNotNamesOrSizes() throws {
         try withFolder { folder in
             let first = try makeFile("original.jpg", in: folder)
@@ -1629,6 +1827,33 @@ final class PhotoSelectionTests: XCTestCase {
         let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, type.identifier as CFString, 1, nil))
         CGImageDestinationAddImage(destination, try XCTUnwrap(context.makeImage()), properties as CFDictionary?)
         XCTAssertTrue(CGImageDestinationFinalize(destination))
+        return url
+    }
+
+    private func makePhotoWithMetadata(in folder: URL) throws -> URL {
+        let url = try makeImage("photo.jpg", in: folder, offset: 0, type: .jpeg, width: 240, height: 160,
+            properties: [
+                kCGImagePropertyOrientation: CGImagePropertyOrientation.rightMirrored.rawValue,
+                kCGImagePropertyExifDictionary: [kCGImagePropertyExifDateTimeOriginal: "2025:01:02 03:04:05"],
+                kCGImagePropertyGPSDictionary: [kCGImagePropertyGPSLatitude: 51.5, kCGImagePropertyGPSLatitudeRef: "N"],
+                kCGImagePropertyTIFFDictionary: [
+                    kCGImagePropertyTIFFMake: "Private camera",
+                    kCGImagePropertyTIFFModel: "Private model",
+                ],
+                kCGImagePropertyIPTCDictionary: [kCGImagePropertyIPTCByline: ["Private author"]],
+            ])
+        // An independent JPEG APP1 packet gives the fixture XMP alongside EXIF and IPTC.
+        let packet = Data("""
+            http://ns.adobe.com/xap/1.0/\0<x:xmpmeta xmlns:x="adobe:ns:meta/">
+            <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+            <rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:CreatorTool="Private tool"/>
+            </rdf:RDF></x:xmpmeta>
+            """.utf8)
+        let length = packet.count + 2
+        let marker = Data([0xFF, 0xE1, UInt8(length >> 8), UInt8(truncatingIfNeeded: length)]) + packet
+        var bytes = try Data(contentsOf: url)
+        bytes.insert(contentsOf: marker, at: 2)
+        try bytes.write(to: url)
         return url
     }
 

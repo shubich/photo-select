@@ -6,6 +6,11 @@ public struct PhotoCopies: Sendable {
     public private(set) var failures: [String] = []
 
     public static func export(_ photos: [Photo], to folder: URL) throws -> Self {
+        try export(photos, to: folder, options: PhotoExportOptions())
+    }
+
+    package static func export(_ photos: [Photo], to folder: URL, options: PhotoExportOptions) throws -> Self {
+        try options.validate()
         let destination = folder.resolvingSymlinksInPath().standardizedFileURL.path
         guard !photos.contains(where: {
             $0.url.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL.path == destination
@@ -20,9 +25,14 @@ public struct PhotoCopies: Sendable {
             let temporary = staging.appendingPathComponent(String(index))
             result.addCopy(of: photo) {
                 try photo.verifyUnchanged()
-                try manager.copyItem(at: photo.url, to: temporary)
+                let ext: String
+                if options.copiesOriginal {
+                    try manager.copyItem(at: photo.url, to: temporary)
+                    ext = photo.url.pathExtension
+                } else {
+                    ext = try autoreleasepool { try PhotoExportEncoding.write(photo, to: temporary, options: options) }
+                }
                 try photo.verifyUnchanged()
-                let ext = photo.url.pathExtension
                 return try PhotoFilename.publishCopy(temporary, in: folder,
                                                       stem: photo.url.deletingPathExtension().lastPathComponent,
                                                       extensionSuffix: ext.isEmpty ? "" : ".\(ext)",
