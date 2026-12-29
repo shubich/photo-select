@@ -18,7 +18,7 @@
         <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,12">
             <Button x:Name="PreviousButton" Click="Previous" AutomationProperties.Name="Предыдущий кадр справа">←</Button>
             <Button x:Name="NextButton" Click="Next" AutomationProperties.Name="Следующий кадр справа">→</Button>
-            <Button Click="Swap">Сделать правый кадр эталоном</Button>
+            <Button x:Name="SwapButton" Click="Swap">Сделать правый кадр эталоном</Button>
             <Button Click="ZoomOut" AutomationProperties.Name="Уменьшить оба кадра">−</Button>
             <Button Click="Fit">Вписать в окно</Button>
             <Button Click="ZoomIn" AutomationProperties.Name="Увеличить оба кадра">+</Button>
@@ -27,7 +27,7 @@
             <Button IsCancel="True">Готово</Button>
         </WrapPanel>
         <TextBlock x:Name="DifferenceStatus" DockPanel.Dock="Bottom" Margin="0,4,0,0" TextWrapping="Wrap" />
-        <TextBlock DockPanel.Dock="Bottom" Margin="0,8,0,0" TextWrapping="Wrap"
+        <TextBlock x:Name="ComparisonHint" DockPanel.Dock="Bottom" Margin="0,8,0,0" TextWrapping="Wrap"
                    Text="Стрелки меняют правый кадр. Колёсико масштабирует оба кадра, перетаскивание сдвигает их." />
         <Grid>
             <Grid.ColumnDefinitions>
@@ -36,7 +36,7 @@
                 <ColumnDefinition Width="*" />
             </Grid.ColumnDefinitions>
             <DockPanel>
-                <TextBlock DockPanel.Dock="Top" Text="Эталон" FontWeight="SemiBold" />
+                <TextBlock x:Name="LeftTitle" DockPanel.Dock="Top" Text="Эталон" FontWeight="SemiBold" />
                 <TextBlock x:Name="LeftCaption" DockPanel.Dock="Top" Style="{StaticResource PhotoCaption}" />
                 <Grid Background="#202020">
                     <Canvas x:Name="LeftCanvas" ClipToBounds="True" Background="Transparent">
@@ -47,7 +47,7 @@
                 </Grid>
             </DockPanel>
             <DockPanel Grid.Column="2">
-                <TextBlock DockPanel.Dock="Top" Text="Кадр для сравнения" FontWeight="SemiBold" />
+                <TextBlock x:Name="RightTitle" DockPanel.Dock="Top" Text="Кадр для сравнения" FontWeight="SemiBold" />
                 <TextBlock x:Name="RightCaption" DockPanel.Dock="Top" Style="{StaticResource PhotoCaption}" />
                 <Grid Background="#202020">
                     <Canvas x:Name="RightCanvas" ClipToBounds="True" Background="Transparent">

@@ -22,6 +22,23 @@ public sealed class PhotoComparisonTests
     }
 
     [Fact]
+    public void PairedComparisonKeepsEachOriginalWithItsOwnCopy()
+    {
+        var first = new PhotoPair(new PhotoFile("one", default), new PhotoFile("one-copy", default));
+        var second = new PhotoPair(new PhotoFile("two", default), new PhotoFile("two-copy", default));
+        var comparison = new PhotoComparison([first, second]);
+
+        Assert.False(comparison.Step(-1));
+        Assert.Equal((first.Original, first.Copy), (comparison.Reference, comparison.Candidate));
+        Assert.True(comparison.Step(1));
+        comparison.Swap();
+        Assert.Equal((second.Original, second.Copy), (comparison.Reference, comparison.Candidate));
+        Assert.False(comparison.Step(1));
+        Assert.True(comparison.Step(-1));
+        Assert.Equal((first.Original, first.Copy), (comparison.Reference, comparison.Candidate));
+    }
+
+    [Fact]
     public void CameraKeepsTheCursorAnchorAndSharesRelativePanningAcrossPanes()
     {
         var viewport = new ImageSize(400, 400);

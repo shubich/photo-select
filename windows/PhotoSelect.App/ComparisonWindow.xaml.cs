@@ -1,4 +1,6 @@
+using System.IO;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media.Imaging;
@@ -19,6 +21,16 @@ public partial class ComparisonWindow : Window
     {
         this.photos = photos;
         InitializeComponent();
+        if (photos.IsPaired)
+        {
+            Title = "До / после сжатия";
+            LeftTitle.Text = "Оригинал";
+            RightTitle.Text = "Сжатая копия";
+            SwapButton.Visibility = Visibility.Collapsed;
+            ComparisonHint.Text = "Стрелки листают пары. Колёсико масштабирует оба кадра, перетаскивание сдвигает их.";
+            AutomationProperties.SetName(PreviousButton, "Предыдущая пара");
+            AutomationProperties.SetName(NextButton, "Следующая пара");
+        }
         left = new Pane(LeftCanvas, LeftImage, LeftCaption, LeftMessage);
         right = new Pane(RightCanvas, RightImage, RightCaption, RightMessage);
         Connect(left);
@@ -87,7 +99,12 @@ public partial class ComparisonWindow : Window
             await decoders.WaitAsync(request.Token);
             try
             {
-                var image = await Task.Run(() => PreviewImage.Read(photo.Path, maxEdge: 3200), request.Token);
+                var image = await Task.Run(() =>
+                {
+                    if (photos.IsPaired && !PhotoFolder.IsUnchanged(photo))
+                        throw new IOException("Снимок изменился или исчез после сжатия.");
+                    return PreviewImage.Read(photo.Path, maxEdge: 3200);
+                }, request.Token);
                 request.Token.ThrowIfCancellationRequested();
                 pane.Original = image;
                 pane.Message.Text = "";

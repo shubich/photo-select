@@ -487,9 +487,10 @@ public partial class MainWindow : Window
             convert ? $"Конвертируем в JPEG: {photos.Length}…" : $"Копируем снимки: {photos.Length}…";
         try
         {
-            var (errors, notSmaller) = await Task.Run(() =>
+            var (errors, notSmaller, pairs) = await Task.Run(() =>
             {
                 var failures = new List<string>();
+                var previews = new List<PhotoPair>();
                 var skipped = 0;
                 foreach (var photo in photos)
                     try
@@ -498,14 +499,16 @@ public partial class MainWindow : Window
                             JpegCompression.Convert(photo, target);
                         else if (!compress)
                             OriginalExport.Copy(photo, target);
-                        else if (JpegCompression.Copy(photo, target, quality) is null)
+                        else if (JpegCompression.Copy(photo, target, quality) is { } copyPath)
+                            previews.Add(new PhotoPair(photo, PhotoFile.FromFile(new FileInfo(copyPath))));
+                        else
                             skipped++;
                     }
                     catch (Exception error) when (PreviewImage.IsReadError(error))
                     {
                         failures.Add($"{photo.DisplayName}: {error.Message}");
                     }
-                return (failures, skipped);
+                return (failures, skipped, previews);
             });
             Status.Text = $"Копий: {photos.Length - errors.Count - notSmaller} из {photos.Length}";
             if (notSmaller > 0)
@@ -514,6 +517,8 @@ public partial class MainWindow : Window
                 Status.Text += $" · Пропущено {(compress ? "не-JPEG" : "JPEG")}: {skippedFormats}";
             if (errors.Count > 0)
                 ShowFileErrors(errors, "Не удалось завершить экспорт");
+            if (pairs.Count > 0)
+                new ComparisonWindow(new PhotoComparison(pairs)) { Owner = this }.ShowDialog();
         }
         finally
         {

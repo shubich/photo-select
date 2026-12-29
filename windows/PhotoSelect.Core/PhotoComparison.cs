@@ -1,8 +1,11 @@
 namespace PhotoSelect.Core;
 
+public sealed record PhotoPair(PhotoFile Original, PhotoFile Copy);
+
 public sealed class PhotoComparison
 {
     private readonly IReadOnlyList<PhotoFile> photos;
+    private readonly IReadOnlyList<PhotoPair> pairs;
     private int reference;
     private int candidate;
 
@@ -16,16 +19,26 @@ public sealed class PhotoComparison
             throw new ArgumentOutOfRangeException(nameof(candidate));
 
         this.photos = photos;
+        pairs = [];
         this.reference = reference;
         this.candidate = candidate ?? (reference == photos.Count - 1 ? reference - 1 : reference + 1);
     }
 
-    public PhotoFile Reference => photos[reference];
-    public PhotoFile Candidate => photos[candidate];
+    public PhotoComparison(IReadOnlyList<PhotoPair> pairs)
+    {
+        if (pairs.Count == 0)
+            throw new ArgumentException("Нужна хотя бы одна пара снимков.", nameof(pairs));
+        photos = [];
+        this.pairs = pairs;
+    }
+
+    public bool IsPaired => pairs.Count > 0;
+    public PhotoFile Reference => IsPaired ? pairs[candidate].Original : photos[reference];
+    public PhotoFile Candidate => IsPaired ? pairs[candidate].Copy : photos[candidate];
     public bool CanStep(int direction)
     {
         var next = Target(direction);
-        return next >= 0 && next < photos.Count;
+        return next >= 0 && next < (IsPaired ? pairs.Count : photos.Count);
     }
 
     public bool Step(int direction)
@@ -36,14 +49,18 @@ public sealed class PhotoComparison
         return true;
     }
 
-    public void Swap() => (reference, candidate) = (candidate, reference);
+    public void Swap()
+    {
+        if (!IsPaired)
+            (reference, candidate) = (candidate, reference);
+    }
 
     private int Target(int direction)
     {
         if (direction is not (-1 or 1))
             throw new ArgumentOutOfRangeException(nameof(direction));
         var next = candidate + direction;
-        return next == reference ? next + direction : next;
+        return !IsPaired && next == reference ? next + direction : next;
     }
 }
 
