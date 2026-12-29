@@ -973,10 +973,11 @@ private struct ContentView: View {
                     .padding(.bottom, 8)
                     PhotoGrid(photos: entries, selection: listSelection, tileWidth: tileWidth, columnCount: columnCount,
                               isVisible: isVisible, onOpen: openPreview) { id, modifiers in
-                        guard !busy, !showsPreview, reviewSheet == nil, notice == nil else { return }
+                        guard !busy, !showsPreview, reviewSheet == nil, notice == nil else { return selection }
                         isPreviewOpen = false
                         listSelection.selectTile(id, in: entries.map(\.id), extendingRange: modifiers.contains(.shift),
                                                  toggling: modifiers.contains(.command))
+                        return selection
                     } actions: { photo in
                         photoContextMenu(photo)
                     }

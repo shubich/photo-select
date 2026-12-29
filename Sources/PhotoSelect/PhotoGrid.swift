@@ -24,7 +24,7 @@ struct PhotoGrid<Actions: View>: View {
     let columnCount: Int
     let isVisible: Bool
     let onOpen: (URL) -> Void
-    let onSelect: (URL, NSEvent.ModifierFlags) -> Void
+    let onSelect: (URL, NSEvent.ModifierFlags) -> URL?
     @ViewBuilder let actions: (Photo) -> Actions
 
     @State private var lastVisibleSelection: URL?
@@ -47,8 +47,8 @@ struct PhotoGrid<Actions: View>: View {
             .onChange(of: isVisible) { visible in
                 if visible, lastVisibleSelection != selection.preview { scrollToSelection(using: proxy) }
             }
-            .onChange(of: selection.preview) { _ in
-                if isVisible { scrollToSelection(using: proxy) }
+            .onChange(of: selection.preview) { id in
+                if isVisible, lastVisibleSelection != id { scrollToSelection(using: proxy) }
             }
             .onChange(of: photos.map(\.id)) { ids in
                 if isVisible, let id = selection.preview, ids.contains(id) { proxy.scrollTo(id) }
@@ -72,9 +72,11 @@ struct PhotoGrid<Actions: View>: View {
             let modifiers = event?.modifierFlags ?? []
             if let event, (event.type == .leftMouseUp || event.type == .leftMouseDown), event.clickCount == 2,
                modifiers.intersection([.shift, .command, .option, .control]).isEmpty {
+                lastVisibleSelection = photo.id
                 onOpen(photo.id)
             } else {
-                onSelect(photo.id, modifiers)
+                // A click started in the grid; keep its scroll position even when the active tile changes.
+                lastVisibleSelection = onSelect(photo.id, modifiers)
             }
         } label: {
             PhotoThumbnail(url: photo.url, width: tileWidth - 8, height: (tileWidth - 8) * 0.75,
