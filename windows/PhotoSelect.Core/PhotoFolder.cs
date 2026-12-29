@@ -12,7 +12,7 @@ public static class PhotoFolder
 {
     private static readonly HashSet<string> Extensions = new(StringComparer.OrdinalIgnoreCase)
     {
-        ".jpg", ".jpeg", ".png", ".bmp", ".gif", ".tif", ".tiff"
+        ".jpg", ".jpeg", ".png", ".bmp", ".gif", ".tif", ".tiff", ".heic", ".heif"
     };
 
     public static PhotoFile[] Read(string folder, bool includeSubfolders = false)

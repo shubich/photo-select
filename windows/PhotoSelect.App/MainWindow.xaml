@@ -17,6 +17,7 @@
             <Menu x:Name="ExportMenu" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="0,0,6,0" IsEnabled="False">
                 <MenuItem Header="Экспорт">
                     <MenuItem x:Name="ExportCurrent" Header="Выбранные снимки…" Click="Export" Tag="current" />
+                    <MenuItem x:Name="ConvertCurrent" Header="Конвертировать выбранные в JPEG…" Click="Export" Tag="jpeg" />
                     <MenuItem x:Name="CompressCurrent" Header="Сжать выбранные JPEG">
                         <MenuItem Header="Качество 90…" Click="Export" Tag="90" />
                         <MenuItem Header="Качество 82…" Click="Export" Tag="82" />
@@ -71,6 +72,7 @@
                         <MenuItem Header="Снять оценку" Tag="0" Click="SetRating" />
                     </MenuItem>
                     <MenuItem Header="Экспортировать выбранные…" Tag="current" Click="Export" />
+                    <MenuItem Header="Конвертировать выбранные в JPEG…" Tag="jpeg" Click="Export" />
                     <Separator />
                     <MenuItem Header="Переместить в Корзину…" Click="RecycleSelected" InputGestureText="Delete" />
                 </ContextMenu>

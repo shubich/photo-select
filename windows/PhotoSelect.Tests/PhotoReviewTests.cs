@@ -187,6 +187,26 @@ public sealed class PhotoReviewTests : IDisposable
     }
 
     [Fact]
+    public void ConversionUsesJpegExtensionWithoutOverwritingEvenWhenOutputIsLarger()
+    {
+        var folder = fixture.CreateSubdirectory("photos");
+        var output = fixture.CreateSubdirectory("export");
+        Write(folder, "frame.HEIC");
+        Write(output, "frame.jpg");
+        var photo = Assert.Single(PhotoFolder.Read(folder.FullName));
+        var encoded = new byte[20];
+
+        Assert.Throws<IOException>(() => OriginalExport.ConvertToJpeg(photo, output.FullName, _ => { }));
+        Assert.Single(output.GetFiles());
+        var copy = OriginalExport.ConvertToJpeg(photo, output.FullName, stream => stream.Write(encoded));
+
+        Assert.Equal("frame_2.jpg", Path.GetFileName(copy));
+        Assert.Equal(encoded, File.ReadAllBytes(copy));
+        Assert.Equal("fixture", File.ReadAllText(photo.Path));
+        Assert.Equal("fixture", File.ReadAllText(Path.Combine(output.FullName, "frame.jpg")));
+    }
+
+    [Fact]
     public async Task DuplicateSearchMatchesContentsAndPrefersKeptPhotos()
     {
         var folder = fixture.CreateSubdirectory("photos");

@@ -198,7 +198,7 @@ public partial class MainWindow : Window
         selectedRow = row;
         ReviewControls.IsEnabled = ToggleViewButton.IsEnabled = FullScreenButton.IsEnabled = row is not null;
         CompareButton.IsEnabled = row is not null && rows.Length >= 2;
-        ExportCurrent.IsEnabled = CompressCurrent.IsEnabled = row is not null;
+        ExportCurrent.IsEnabled = CompressCurrent.IsEnabled = ConvertCurrent.IsEnabled = row is not null;
         SlideshowCurrent.IsEnabled = row is not null;
         SlideshowSelected.IsEnabled = row is not null;
         PhotoTitle.Text = row?.File.DisplayName ?? "";
@@ -441,9 +441,10 @@ public partial class MainWindow : Window
         if (sender is not MenuItem item || folder is not { } source)
             return;
         var compress = int.TryParse(item.Tag as string, NumberStyles.None, CultureInfo.InvariantCulture, out var quality);
+        var convert = item.Tag as string == "jpeg";
         PhotoFile[] photos = item.Tag switch
         {
-            "current" => ReviewRows().Select(row => row.File).ToArray(),
+            "current" or "jpeg" => ReviewRows().Select(row => row.File).ToArray(),
             "kept" => allRows.Where(row => row.Mark.Keep).Select(row => row.File).ToArray(),
             _ when compress => ReviewRows().Select(row => row.File).ToArray(),
             _ => allRows.Select(row => row.File).ToArray()
@@ -454,17 +455,21 @@ public partial class MainWindow : Window
             return;
         }
 
-        var skippedFormats = compress ? photos.Count(photo => !JpegCompression.Supports(photo)) : 0;
-        if (skippedFormats > 0)
+        var selectedCount = photos.Length;
+        if (compress)
             photos = photos.Where(JpegCompression.Supports).ToArray();
+        else if (convert)
+            photos = photos.Where(photo => !JpegCompression.Supports(photo)).ToArray();
+        var skippedFormats = selectedCount - photos.Length;
         if (photos.Length == 0)
         {
-            Status.Text = "В выделении нет JPEG для сжатия.";
+            Status.Text = compress ? "В выделении нет JPEG для сжатия." : "В выделении уже только JPEG.";
             return;
         }
         var dialog = new OpenFolderDialog
         {
             Title = compress ? $"Куда сохранить сжатые JPEG? Снимков: {photos.Length}" :
+                convert ? $"Куда сохранить конвертированные JPEG? Снимков: {photos.Length}" :
                 $"Куда сохранить копии? Снимков: {photos.Length}"
         };
         if (dialog.ShowDialog(this) != true)
@@ -478,7 +483,8 @@ public partial class MainWindow : Window
         }
 
         SetBusy(true);
-        Status.Text = compress ? $"Сжимаем JPEG: {photos.Length}…" : $"Копируем снимки: {photos.Length}…";
+        Status.Text = compress ? $"Сжимаем JPEG: {photos.Length}…" :
+            convert ? $"Конвертируем в JPEG: {photos.Length}…" : $"Копируем снимки: {photos.Length}…";
         try
         {
             var (errors, notSmaller) = await Task.Run(() =>
@@ -488,7 +494,9 @@ public partial class MainWindow : Window
                 foreach (var photo in photos)
                     try
                     {
-                        if (!compress)
+                        if (convert)
+                            JpegCompression.Convert(photo, target);
+                        else if (!compress)
                             OriginalExport.Copy(photo, target);
                         else if (JpegCompression.Copy(photo, target, quality) is null)
                             skipped++;
@@ -503,7 +511,7 @@ public partial class MainWindow : Window
             if (notSmaller > 0)
                 Status.Text += $" · Не стали меньше: {notSmaller}";
             if (skippedFormats > 0)
-                Status.Text += $" · Пропущено не-JPEG: {skippedFormats}";
+                Status.Text += $" · Пропущено {(compress ? "не-JPEG" : "JPEG")}: {skippedFormats}";
             if (errors.Count > 0)
                 ShowFileErrors(errors, "Не удалось завершить экспорт");
         }

@@ -7,12 +7,16 @@ public static class OriginalExport
         {
             using var source = File.OpenRead(photo.Path);
             source.CopyTo(output);
-        }, smallerOnly: false)!;
+        }, photo.Name, smallerOnly: false)!;
 
     public static string? CopyIfSmaller(PhotoFile photo, string destination, Action<Stream> encode) =>
-        Write(photo, destination, encode, smallerOnly: true);
+        Write(photo, destination, encode, photo.Name, smallerOnly: true);
 
-    private static string? Write(PhotoFile photo, string destination, Action<Stream> write, bool smallerOnly)
+    public static string ConvertToJpeg(PhotoFile photo, string destination, Action<Stream> encode) =>
+        Write(photo, destination, encode, Path.ChangeExtension(photo.Name, ".jpg"), smallerOnly: false, requireContent: true)!;
+
+    private static string? Write(PhotoFile photo, string destination, Action<Stream> write, string fileName,
+        bool smallerOnly, bool requireContent = false)
     {
         if (!PhotoFolder.IsUnchanged(photo))
             throw new IOException("Снимок изменился или исчез после открытия папки.");
@@ -31,16 +35,16 @@ public static class OriginalExport
 
             if (!PhotoFolder.IsUnchanged(photo))
                 throw new IOException("Снимок изменился во время копирования.");
-            if (size == 0 && (smallerOnly || photo.Stamp.Length > 0))
+            if (size == 0 && (requireContent || smallerOnly || photo.Stamp.Length > 0))
                 throw new IOException("Не удалось создать непустую копию снимка.");
             if (smallerOnly && size >= photo.Stamp.Length)
                 return null;
 
-            var stem = Path.GetFileNameWithoutExtension(photo.Name);
-            var extension = Path.GetExtension(photo.Name);
+            var stem = Path.GetFileNameWithoutExtension(fileName);
+            var extension = Path.GetExtension(fileName);
             for (var suffix = 1; ; suffix++)
             {
-                var name = suffix == 1 ? photo.Name : $"{stem}_{suffix}{extension}";
+                var name = suffix == 1 ? fileName : $"{stem}_{suffix}{extension}";
                 var target = Path.Combine(destination, name);
                 try
                 {
