@@ -183,13 +183,14 @@ public enum CleanupRule: Equatable, Sendable {
 }
 
 public enum PhotoFilter: Hashable, Sendable {
-    case all, unreviewed, kept, rated, unrated
+    case all, unreviewed, reviewed, kept, rated, unrated
     case ratingRange(ClosedRange<Int>)
 
     public func includes(_ photo: Photo) -> Bool {
         switch self {
         case .all: return true
         case .unreviewed: return !photo.isReviewed
+        case .reviewed: return photo.isReviewed
         case .kept: return photo.keep
         case .rated: return photo.rating != nil
         case .unrated: return photo.rating == nil

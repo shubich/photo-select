@@ -36,6 +36,7 @@ final class PhotoSelectionTests: XCTestCase {
             photos[3].rating = 5
 
             XCTAssertEqual(photos.filter(PhotoFilter.unreviewed.includes).map(\.id), Array(paths.dropFirst()))
+            XCTAssertEqual(photos.filter(PhotoFilter.reviewed.includes).map(\.id), [paths[0]])
             XCTAssertEqual(photos.filter(PhotoFilter.kept.includes).map(\.id), [paths[0]])
             XCTAssertEqual(photos.filter(PhotoFilter.rated.includes).map(\.id), Array(paths.dropFirst()))
             XCTAssertEqual(photos.filter(PhotoFilter.unrated.includes).map(\.id), [paths[0]])
