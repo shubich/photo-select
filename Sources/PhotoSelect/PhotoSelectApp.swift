@@ -96,6 +96,7 @@ private struct ContentView: View {
     @State private var converting = false
     @State private var resizing = false
     @State private var scanActivity: ScanActivity?
+    @State private var refreshInProgress = false
 
     private var selectedIndex: Int? { photos.firstIndex { $0.id == selection } }
     private var favoritePhotos: [Photo] { photos.filter { favoritePaths.contains($0.url.path) } }
@@ -252,13 +253,35 @@ private struct ContentView: View {
             }
             Divider()
             VStack(alignment: .leading, spacing: 6) {
-                sidebarHeader(.folder) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(folder?.lastPathComponent ?? "Фотоотбор")
-                            .font(.headline)
-                            .lineLimit(1)
-                        Text("Фото: \(photos.count)  ·  Оставить: \(keptCount)")
-                            .foregroundStyle(.secondary)
+                HStack(spacing: 8) {
+                    sidebarHeader(.folder) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(folder?.lastPathComponent ?? "Фотоотбор")
+                                .font(.headline)
+                                .lineLimit(1)
+                            Text("Фото: \(photos.count)  ·  Оставить: \(keptCount)")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    if let folder {
+                        Button {
+                            Task { await refreshFolder(folder) }
+                        } label: {
+                            Group {
+                                if refreshInProgress {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                } else {
+                                    Image(systemName: "arrow.clockwise")
+                                }
+                            }
+                            .frame(width: 24, height: 24)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(refreshInProgress)
+                        .help("Обновить список фотографий")
+                        .accessibilityLabel(refreshInProgress ? "Обновляем список фотографий" : "Обновить список фотографий")
                     }
                 }
                 HStack {
@@ -330,7 +353,7 @@ private struct ContentView: View {
                             .accessibilityLabel(photo.keep ? "Оставить" : "Не отмечено")
                         if sidebarDisplayMode == .thumbnails {
                             SidebarThumbnail(url: photo.url)
-                                .id(previewRevision)
+                                .id(photo.fileVersion)
                         }
                         Text(photo.name).lineLimit(1).truncationMode(.middle)
                         Spacer(minLength: 4)
@@ -660,6 +683,45 @@ private struct ContentView: View {
                 selection = loaded.first?.id
             } catch {
                 notice = Notice(title: "Не удалось открыть папку", message: error.localizedDescription)
+            }
+        }
+    }
+
+    @MainActor private func refreshFolder(_ url: URL) async {
+        guard !Task.isCancelled, !busy, !refreshInProgress, reviewSheet == nil, notice == nil, folder == url else { return }
+        refreshInProgress = true
+        defer { refreshInProgress = false }
+        let snapshot = photos
+        let clock = ContinuousClock()
+        let indicatorDeadline = clock.now + .milliseconds(500)
+
+        do {
+            let result = await Task.detached(priority: .userInitiated) {
+                try PhotoFolder.load(url)
+            }.result
+            try await clock.sleep(until: indicatorDeadline)
+            let loaded = try result.get()
+            guard !Task.isCancelled, folder == url, !busy, reviewSheet == nil, notice == nil else { return }
+            // A file operation may finish while the read is in flight; don't apply an older listing.
+            guard PhotoFolder.hasSameFiles(photos, as: snapshot),
+                  let updated = PhotoFolder.updates(from: loaded, preserving: photos) else { return }
+
+            let previousIndex = browsePhotos.firstIndex { $0.id == selection } ?? 0
+            let selectedPhoto = selectedIndex.map { photos[$0] }
+            photos = updated
+            restoreBrowseSelection(at: previousIndex)
+            if let selectedPhoto, selectedPhoto.id == selection, let index = selectedIndex,
+               selectedPhoto.fileVersion != photos[index].fileVersion {
+                previewDetails = nil
+                previewRevision += 1
+            }
+        } catch {
+            guard !Task.isCancelled, folder == url else { return }
+            if reviewSheet == nil, notice == nil {
+                notice = Notice(title: "Не удалось обновить папку", message: error.localizedDescription)
+            } else {
+                Logger(subsystem: "local.photoselect.app", category: "FolderRefresh")
+                    .error("Could not refresh the folder: \(error.localizedDescription, privacy: .private)")
             }
         }
     }

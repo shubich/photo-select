@@ -16,6 +16,7 @@ public struct Photo: Identifiable, Sendable {
     public var rating: Int?
     private let stamp: FileStamp
     public var byteCount: UInt64? { stamp.size }
+    public var fileVersion: some Hashable { stamp }
 
     init(url: URL) throws {
         self.url = url
@@ -27,6 +28,11 @@ public struct Photo: Identifiable, Sendable {
         self.stamp = stamp
         keep = original.keep
         rating = original.rating
+    }
+
+    fileprivate func preservingReview(from previous: Photo?) -> Photo {
+        guard let previous, previous.stamp == stamp else { return self }
+        return Photo(url: url, original: previous, stamp: stamp)
     }
 
     func renamed(to name: String, exclusiveRename: (URL, URL) -> Int32 = Self.exclusiveRename) throws -> Photo {
@@ -136,7 +142,7 @@ public struct Photo: Identifiable, Sendable {
         }
     }
 
-    private struct FileStamp: Equatable, Sendable {
+    private struct FileStamp: Hashable, Sendable {
         let device: UInt64?
         let inode: UInt64?
         let size: UInt64?
@@ -182,5 +188,15 @@ public enum PhotoFolder {
                   values.contentType?.conforms(to: .image) == true else { return nil }
             return try Photo(url: url)
         }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    public static func hasSameFiles(_ first: [Photo], as second: [Photo]) -> Bool {
+        first.elementsEqual(second) { $0.id == $1.id && $0.fileVersion == $1.fileVersion }
+    }
+
+    public static func updates(from loaded: [Photo], preserving previousPhotos: [Photo]) -> [Photo]? {
+        guard !hasSameFiles(loaded, as: previousPhotos) else { return nil }
+        let previousByURL = Dictionary(previousPhotos.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return loaded.map { $0.preservingReview(from: previousByURL[$0.id]) }
     }
 }

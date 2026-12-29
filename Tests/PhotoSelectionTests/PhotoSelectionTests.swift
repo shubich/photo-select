@@ -38,6 +38,41 @@ final class PhotoSelectionTests: XCTestCase {
         }
     }
 
+    func testFolderRefreshAddsNewFilesAndOnlyKeepsReviewForUnchangedPhotos() throws {
+        try withFolder { folder in
+            _ = try makeFile("photo2.jpg", in: folder)
+            let replaced = try makeFile("photo3.jpg", in: folder)
+            let removed = try makeFile("photo4.jpg", in: folder)
+            let previous = try PhotoFolder.load(folder).map { photo in
+                var marked = photo
+                marked.keep = true
+                marked.rating = 4
+                return marked
+            }
+            try FileManager.default.removeItem(at: removed)
+            let newBytes = Data("replacement image".utf8)
+            try newBytes.write(to: replaced, options: .atomic)
+            _ = try makeImage("photo10.jpg", in: folder, offset: 0, type: .jpeg)
+
+            let loaded = try PhotoFolder.load(folder)
+            let updated = try XCTUnwrap(PhotoFolder.updates(from: loaded, preserving: previous))
+            XCTAssertEqual(updated.map(\.name), ["photo2.jpg", "photo3.jpg", "photo10.jpg"])
+            XCTAssertEqual(updated.map(\.keep), [true, false, false])
+            XCTAssertEqual(updated.map(\.rating), [4, nil, nil])
+            XCTAssertEqual(updated.first { $0.name == replaced.lastPathComponent }?.byteCount, UInt64(newBytes.count))
+        }
+    }
+
+    func testFolderRefreshReturnsNoUpdateWhenOnlyReviewMarksDiffer() throws {
+        try withFolder { folder in
+            _ = try makeFile("photo.jpg", in: folder)
+            var previous = try PhotoFolder.load(folder)
+            previous[0].keep = true
+            previous[0].rating = 5
+            XCTAssertNil(PhotoFolder.updates(from: try PhotoFolder.load(folder), preserving: previous))
+        }
+    }
+
     func testRenamePreviewUsesOrderedPartsAndSkipsMissingMetadata() throws {
         try withFolder { folder in
             let original = try makeImage("a.JPG", in: folder, offset: 0, type: .jpeg, properties: [
