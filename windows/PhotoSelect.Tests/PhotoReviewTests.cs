@@ -93,6 +93,39 @@ public sealed class PhotoReviewTests : IDisposable
         Assert.Equal(expected, CleanupRule.Matches(new PhotoMark(keep, rating, reviewed), maximum, includeUnreviewed));
     }
 
+    [Fact]
+    public void ExportKeepsOriginalBytesAndNeverOverwritesExistingCopies()
+    {
+        var folder = fixture.CreateSubdirectory("photos");
+        var output = fixture.CreateSubdirectory("export");
+        var bytes = new byte[] { 0, 128, 255 };
+        File.WriteAllBytes(Path.Combine(folder.FullName, "frame.jpg"), bytes);
+        Write(output, "frame.jpg");
+        Write(output, "frame_2.jpg");
+        var photo = Assert.Single(PhotoFolder.Read(folder.FullName));
+
+        var copy = OriginalExport.Copy(photo, output.FullName);
+
+        Assert.Equal("frame_3.jpg", Path.GetFileName(copy));
+        Assert.Equal(bytes, File.ReadAllBytes(copy));
+        Assert.Equal("fixture", File.ReadAllText(Path.Combine(output.FullName, "frame.jpg")));
+        Assert.True(PhotoFolder.IsUnchanged(photo));
+        Assert.Equal(3, output.GetFiles().Length);
+    }
+
+    [Fact]
+    public void ExportSkipsChangedFilesWithoutLeavingACopy()
+    {
+        var folder = fixture.CreateSubdirectory("photos");
+        var output = fixture.CreateSubdirectory("export");
+        Write(folder, "frame.jpg");
+        var photo = Assert.Single(PhotoFolder.Read(folder.FullName));
+        File.WriteAllText(photo.Path, "modified source");
+
+        Assert.Throws<IOException>(() => OriginalExport.Copy(photo, output.FullName));
+        Assert.Empty(output.GetFiles());
+    }
+
     public void Dispose() => fixture.Delete(recursive: true);
 
     private static void Write(DirectoryInfo folder, string name) =>

@@ -37,7 +37,7 @@ public partial class MainWindow : Window
         if (dialog.ShowDialog(this) != true)
             return;
 
-        OpenFolderButton.IsEnabled = Browser.IsEnabled = CleanupButton.IsEnabled = Filters.IsEnabled = false;
+        SetBusy(true);
         Status.Text = "Читаем папку…";
         try
         {
@@ -55,11 +55,16 @@ public partial class MainWindow : Window
         }
         finally
         {
-            OpenFolderButton.IsEnabled = Browser.IsEnabled = true;
-            Filters.IsEnabled = CleanupButton.IsEnabled = allRows.Length > 0;
+            SetBusy(false);
             if (selectedRow is not null)
                 Photos.Focus();
         }
+    }
+
+    private void SetBusy(bool busy)
+    {
+        OpenFolderButton.IsEnabled = Browser.IsEnabled = !busy;
+        Filters.IsEnabled = CleanupButton.IsEnabled = ExportMenu.IsEnabled = !busy && allRows.Length > 0;
     }
 
     private void ShowRows(PhotoRow[] photos, string? selectPath = null)
@@ -108,6 +113,7 @@ public partial class MainWindow : Window
         selectedRow = row;
         ReviewControls.IsEnabled = ToggleViewButton.IsEnabled = row is not null;
         CompareButton.IsEnabled = row is not null && rows.Length >= 2;
+        ExportCurrent.IsEnabled = row is not null;
         PhotoTitle.Text = row?.File.Name ?? "";
         if (row is not null)
         {
@@ -185,7 +191,7 @@ public partial class MainWindow : Window
         var moved = new HashSet<string>(StringComparer.Ordinal);
         var errors = new List<string>();
         var canceled = false;
-        OpenFolderButton.IsEnabled = Browser.IsEnabled = CleanupButton.IsEnabled = Filters.IsEnabled = false;
+        SetBusy(true);
         previewLoad?.Cancel();
         try
         {
@@ -225,17 +231,76 @@ public partial class MainWindow : Window
             if (errors.Count > 0)
             {
                 Status.Text += $" · Ошибок: {errors.Count}";
-                var details = string.Join("\n", errors.Take(10));
-                if (errors.Count > 10)
-                    details += $"\n… ещё ошибок: {errors.Count - 10}";
-                MessageBox.Show(this, details, "Не удалось завершить очистку", MessageBoxButton.OK, MessageBoxImage.Warning);
+                ShowFileErrors(errors, "Не удалось завершить очистку");
             }
         }
         finally
         {
-            OpenFolderButton.IsEnabled = Browser.IsEnabled = true;
-            Filters.IsEnabled = CleanupButton.IsEnabled = allRows.Length > 0;
+            SetBusy(false);
         }
+    }
+
+    private async void Export(object sender, RoutedEventArgs e)
+    {
+        if (sender is not MenuItem item || folder is not { } source)
+            return;
+        PhotoFile[] photos = item.Tag switch
+        {
+            "current" => selectedRow is { } row ? [row.File] : [],
+            "kept" => allRows.Where(row => row.Mark.Keep).Select(row => row.File).ToArray(),
+            _ => allRows.Select(row => row.File).ToArray()
+        };
+        if (photos.Length == 0)
+        {
+            Status.Text = "Нет снимков для экспорта.";
+            return;
+        }
+
+        var dialog = new OpenFolderDialog { Title = $"Куда сохранить копии? Снимков: {photos.Length}" };
+        if (dialog.ShowDialog(this) != true)
+            return;
+        var target = dialog.FolderName;
+        if (string.Equals(Path.TrimEndingDirectorySeparator(source), Path.TrimEndingDirectorySeparator(target),
+                          StringComparison.OrdinalIgnoreCase))
+        {
+            Status.Text = "Для копий выберите другую папку.";
+            return;
+        }
+
+        SetBusy(true);
+        Status.Text = $"Копируем снимки: {photos.Length}…";
+        try
+        {
+            var errors = await Task.Run(() =>
+            {
+                var failures = new List<string>();
+                foreach (var photo in photos)
+                    try
+                    {
+                        OriginalExport.Copy(photo, target);
+                    }
+                    catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                    {
+                        failures.Add($"{photo.Name}: {error.Message}");
+                    }
+                return failures;
+            });
+            Status.Text = $"Скопировано: {photos.Length - errors.Count} из {photos.Length}";
+            if (errors.Count > 0)
+                ShowFileErrors(errors, "Не удалось завершить экспорт");
+        }
+        finally
+        {
+            SetBusy(false);
+        }
+    }
+
+    private void ShowFileErrors(List<string> errors, string title)
+    {
+        var details = string.Join("\n", errors.Take(10));
+        if (errors.Count > 10)
+            details += $"\n… ещё ошибок: {errors.Count - 10}";
+        MessageBox.Show(this, details, title, MessageBoxButton.OK, MessageBoxImage.Warning);
     }
 
     private void SetPreview(bool visible, bool focusList = true)

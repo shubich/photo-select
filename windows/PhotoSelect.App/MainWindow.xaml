@@ -14,6 +14,13 @@
         <DockPanel DockPanel.Dock="Top" Margin="0,0,0,12">
             <Button x:Name="OpenFolderButton" DockPanel.Dock="Left" Click="OpenFolder">Открыть папку…</Button>
             <Button x:Name="CleanupButton" DockPanel.Dock="Right" Click="Cleanup" IsEnabled="False">Очистка…</Button>
+            <Menu x:Name="ExportMenu" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="0,0,6,0" IsEnabled="False">
+                <MenuItem Header="Экспорт">
+                    <MenuItem x:Name="ExportCurrent" Header="Текущий снимок…" Click="Export" Tag="current" />
+                    <MenuItem Header="Снимки с отметкой «Оставить»…" Click="Export" Tag="kept" />
+                    <MenuItem Header="Всю папку…" Click="Export" />
+                </MenuItem>
+            </Menu>
             <TextBlock x:Name="FolderPath" Text="Выберите папку с фотографиями"
                        VerticalAlignment="Center" Margin="6,0,0,0" TextTrimming="CharacterEllipsis"
                        ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
