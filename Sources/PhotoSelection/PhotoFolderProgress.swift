@@ -20,16 +20,18 @@ public struct PhotoFolderProgress: Codable, Equatable, Sendable {
     public let eventGrouping: PhotoEventGrouping?
 
     public init(photos: [Photo], selection: URL?, showsPreview: Bool,
-                eventGrouping: PhotoEventGrouping = PhotoEventGrouping()) {
-        var entries: [String: Entry] = [:]
+                eventGrouping: PhotoEventGrouping = PhotoEventGrouping(), folder: URL? = nil,
+                preservingSubfoldersFrom previous: Self? = nil) {
+        var entries = previous?.entries.filter { $0.key.contains("/") } ?? [:]
         var cursor: Cursor?
         for photo in photos {
+            let path = folder.flatMap { PhotoFolder.relativePath(of: photo.url, in: $0) } ?? photo.name
             if photo.keep || photo.rating != nil || photo.isReviewed {
-                entries[photo.name] = Entry(stamp: photo.stamp, keep: photo.keep,
-                                            rating: photo.rating, reviewed: photo.isReviewed)
+                entries[path] = Entry(stamp: photo.stamp, keep: photo.keep,
+                                      rating: photo.rating, reviewed: photo.isReviewed)
             }
             if photo.id == selection {
-                cursor = Cursor(name: photo.name, stamp: photo.stamp, showsPreview: showsPreview)
+                cursor = Cursor(name: path, stamp: photo.stamp, showsPreview: showsPreview)
             }
         }
         self.entries = entries
@@ -37,12 +39,12 @@ public struct PhotoFolderProgress: Codable, Equatable, Sendable {
         self.eventGrouping = eventGrouping == PhotoEventGrouping() ? nil : eventGrouping
     }
 
-    public func restoring(_ photos: [Photo]) -> (photos: [Photo], selection: URL?, showsPreview: Bool) {
-        let selection = cursor.flatMap { cursor in
-            photos.first { $0.name == cursor.name && $0.stamp == cursor.stamp }?.id
-        }
+    public func restoring(_ photos: [Photo], in folder: URL? = nil) -> (photos: [Photo], selection: URL?, showsPreview: Bool) {
+        var selection: URL?
         let restored = photos.map { photo in
-            guard let entry = entries[photo.name], entry.stamp == photo.stamp else { return photo }
+            let path = folder.flatMap { PhotoFolder.relativePath(of: photo.url, in: $0) } ?? photo.name
+            if let cursor, cursor.name == path, cursor.stamp == photo.stamp { selection = photo.id }
+            guard let entry = entries[path], entry.stamp == photo.stamp else { return photo }
             var updated = photo
             updated.keep = entry.keep
             updated.rating = entry.rating

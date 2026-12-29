@@ -484,6 +484,84 @@ final class PhotoSelectionTests: XCTestCase {
         }
     }
 
+    func testFolderRecursiveLoadIncludesNestedPhotosButSkipsLinksHiddenFoldersAndPackages() throws {
+        try withFolder { folder in
+            try withFolder { outside in
+                let manager = FileManager.default
+                _ = try makeFile("outside.jpg", in: outside)
+                _ = try makeFile("photo2.jpg", in: folder)
+                for path in ["Day 1/Camera", ".hidden", "Archive.app/Contents"] {
+                    let directory = folder.appendingPathComponent(path, isDirectory: true)
+                    try manager.createDirectory(at: directory, withIntermediateDirectories: true)
+                    _ = try makeFile("photo2.jpg", in: directory)
+                }
+                let day = folder.appendingPathComponent("Day 1", isDirectory: true)
+                _ = try makeFile("photo10.jpg", in: day)
+                try manager.createSymbolicLink(at: day.appendingPathComponent("loop"), withDestinationURL: folder)
+                try manager.createSymbolicLink(at: folder.appendingPathComponent("external"), withDestinationURL: outside)
+                try manager.createSymbolicLink(at: folder.appendingPathComponent("day-alias"), withDestinationURL: day)
+
+                let photos = try PhotoFolder.load(folder, includingSubfolders: true)
+                let paths = photos.compactMap { PhotoFolder.relativePath(of: $0.url, in: folder) }
+                XCTAssertEqual(Set(paths), ["photo2.jpg", "Day 1/Camera/photo2.jpg", "Day 1/photo10.jpg"])
+                XCTAssertEqual(photos.count, 3)
+                XCTAssertNil(PhotoFolder.relativePath(of: outside.appendingPathComponent("outside.jpg"), in: folder))
+            }
+        }
+    }
+
+    func testFolderListingReportsOnlyBrowsableSubfoldersWithoutLoadingTheirPhotos() throws {
+        try withFolder { folder in
+            let manager = FileManager.default
+            let rootPhoto = try makeFile("root.jpg", in: folder)
+            for name in [".hidden", "Archive.app"] {
+                try manager.createDirectory(at: folder.appendingPathComponent(name), withIntermediateDirectories: false)
+            }
+            try manager.createSymbolicLink(at: folder.appendingPathComponent("loop"), withDestinationURL: folder)
+            XCTAssertFalse(try PhotoFolder.listing(folder).hasSubfolders)
+
+            let nested = folder.appendingPathComponent("Day 1", isDirectory: true)
+            try manager.createDirectory(at: nested, withIntermediateDirectories: false)
+            XCTAssertTrue(try PhotoFolder.listing(folder).hasSubfolders)
+            _ = try makeFile("nested.jpg", in: nested)
+            let listing = try PhotoFolder.listing(folder)
+            XCTAssertTrue(listing.hasSubfolders)
+            XCTAssertEqual(listing.photos.map(\.name), [rootPhoto.lastPathComponent])
+        }
+    }
+
+    func testFolderProgressKeepsMarksForIdenticallyNamedPhotosWhenSubfoldersAreHidden() throws {
+        try withFolder { folder in
+            _ = try makeFile("same.jpg", in: folder)
+            let child = folder.appendingPathComponent("Day 1", isDirectory: true)
+            try FileManager.default.createDirectory(at: child, withIntermediateDirectories: false)
+            _ = try makeFile("same.jpg", in: child)
+            let fresh = try PhotoFolder.load(folder, includingSubfolders: true)
+            let root = try XCTUnwrap(fresh.first { PhotoFolder.relativePath(of: $0.url, in: folder) == "same.jpg" }?.id)
+            let nested = try XCTUnwrap(fresh.first { PhotoFolder.relativePath(of: $0.url, in: folder) == "Day 1/same.jpg" }?.id)
+            let marked = fresh.map { photo in
+                var photo = photo
+                photo.rating = photo.id == root ? 5 : 2
+                return photo
+            }
+            let recursive = PhotoFolderProgress(photos: marked, selection: nested, showsPreview: true, folder: folder)
+            let decoded = try JSONDecoder().decode(PhotoFolderProgress.self, from: JSONEncoder().encode(recursive))
+            let resumed = decoded.restoring(fresh, in: folder)
+            XCTAssertEqual(resumed.selection, nested)
+            XCTAssertTrue(resumed.showsPreview)
+
+            var topLevel = decoded.restoring(try PhotoFolder.load(folder), in: folder).photos
+            XCTAssertEqual(topLevel.map(\.rating), [5])
+            topLevel[0].rating = nil
+            let savedWhileHidden = PhotoFolderProgress(photos: topLevel, selection: root, showsPreview: true,
+                                                       folder: folder, preservingSubfoldersFrom: decoded)
+            let reopened = savedWhileHidden.restoring(fresh, in: folder)
+            XCTAssertEqual(reopened.selection, root)
+            XCTAssertNil(reopened.photos.first { $0.id == root }?.rating)
+            XCTAssertEqual(reopened.photos.first { $0.id == nested }?.rating, 2)
+        }
+    }
+
     func testFolderRefreshAddsNewFilesAndOnlyKeepsReviewForUnchangedPhotos() throws {
         try withFolder { folder in
             _ = try makeFile("photo2.jpg", in: folder)

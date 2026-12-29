@@ -35,6 +35,7 @@ private enum AppData {
     static let overviewZoomKey = "photoOverviewZoom"
     static let legacyTileWidthKey = "photoOverviewTileWidth"
     static let sidebarSearchEnabledKey = "sidebarSearchEnabled"
+    static let subfolderBrowsingEnabledKey = "subfolderBrowsingEnabled"
 
     private static var directory: URL {
         URL.applicationSupportDirectory
@@ -51,7 +52,7 @@ private enum AppData {
         try progress.reset()
         try journal.reset()
         let keys = [favoritePathsKey, recentFolderPathsKey, overviewZoomKey, legacyTileWidthKey,
-                    sidebarSearchEnabledKey, SidebarDisplayMode.storageKey,
+                    sidebarSearchEnabledKey, subfolderBrowsingEnabledKey, SidebarDisplayMode.storageKey,
                     CleanupProtectionSettings.enabledKey, CleanupProtectionSettings.thresholdKey,
                     RemovalSettings.folderPathKey, FileSafetySettings.safeModeKey, FileSafetySettings.savesRotationKey]
         for key in keys { UserDefaults.standard.removeObject(forKey: key) }
@@ -93,6 +94,7 @@ private struct PhotoSelectSettings: View {
     @AppStorage(RemovalSettings.folderPathKey) private var removalFolderPath = ""
     @AppStorage(SidebarDisplayMode.storageKey) private var sidebarDisplayMode: SidebarDisplayMode = .names
     @AppStorage(AppData.sidebarSearchEnabledKey) private var sidebarSearchEnabled = true
+    @AppStorage(AppData.subfolderBrowsingEnabledKey) private var subfolderBrowsingEnabled = true
     @AppStorage(CleanupProtectionSettings.enabledKey) private var cleanupProtectionEnabled = true
     @AppStorage(CleanupProtectionSettings.thresholdKey) private var cleanupProtectionThreshold =
         SelectionCleanupChallenge.minimumThreshold
@@ -108,6 +110,7 @@ private struct PhotoSelectSettings: View {
                 .pickerStyle(.radioGroup)
                 .labelsHidden()
                 Toggle("Показывать строку поиска по фото", isOn: $sidebarSearchEnabled)
+                Toggle("Разрешить просмотр подпапок", isOn: $subfolderBrowsingEnabled)
             }
             Divider()
             VStack(alignment: .leading, spacing: 6) {
@@ -257,12 +260,17 @@ private struct ContentView: View {
 
     @AppStorage(SidebarDisplayMode.storageKey) private var sidebarDisplayMode: SidebarDisplayMode = .names
     @AppStorage(AppData.sidebarSearchEnabledKey) private var sidebarSearchEnabled = true
+    @AppStorage(AppData.subfolderBrowsingEnabledKey) private var subfolderBrowsingEnabled = true
     @AppStorage(AppData.overviewZoomKey) private var photoOverviewZoom = defaultOverviewZoom
     @AppStorage(CleanupProtectionSettings.enabledKey) private var cleanupProtectionEnabled = true
     @AppStorage(CleanupProtectionSettings.thresholdKey) private var cleanupProtectionThreshold =
         SelectionCleanupChallenge.minimumThreshold
     @State private var folder: URL?
     @State private var photos: [Photo] = []
+    @State private var includesSubfolders = false
+    @State private var hasSubfolders = false
+    @State private var hiddenSubfolderProgress: PhotoFolderProgress?
+    @State private var collapsedSubfolders: Set<String> = []
     @State private var savedProgress: PhotoFolderProgress?
     @State private var progressSaveFailed = false
     @State private var listSelection = PhotoListSelection()
@@ -315,6 +323,11 @@ private struct ContentView: View {
     private var removalDestination: PhotoRemovalDestination { RemovalSettings.destination(for: removalFolderPath) }
     private var selection: URL? { listSelection.preview }
     private var selectedIndex: Int? { photos.firstIndex { $0.id == selection } }
+    private var topLevelPhotos: [Photo] {
+        guard includesSubfolders, let folder else { return photos }
+        return photos.filter { PhotoFolder.relativePath(of: $0.url, in: folder) == $0.name }
+    }
+    private var folderScope: String { includesSubfolders ? "открытая папка и её подпапки" : "открытая папка" }
     private var favoritePhotos: [Photo] { photos.filter { favoritePaths.contains($0.url.path) } }
     private var searchQuery: PhotoSearchQuery { PhotoSearchQuery(sidebarSearchEnabled ? searchText : "") }
     private var searching: Bool { !searchQuery.isEmpty }
@@ -339,13 +352,14 @@ private struct ContentView: View {
         }
     }
     private var selectedPhotos: [Photo] { listSelection.photos(in: browsePhotos) }
-    private var needsPhotoMetadata: Bool { searching || eventGrouping.isEnabled || sort.field.needsMetadata }
+    private var usesEventStacks: Bool { eventGrouping.isEnabled && !includesSubfolders }
+    private var needsPhotoMetadata: Bool { searching || usesEventStacks || sort.field.needsMetadata }
     private var sortMetadataKeys: [PhotoSortMetadata.Key] {
         needsPhotoMetadata ? photos.map(PhotoSortMetadata.Key.init) : []
     }
     private var readingSortMetadata: Bool { needsPhotoMetadata && photos.contains { sortMetadata[.init($0)] == nil } }
     private var eventStacks: [PhotoEventStack]? {
-        guard eventGrouping.isEnabled, !readingSortMetadata else { return nil }
+        guard usesEventStacks, !readingSortMetadata else { return nil }
         return eventGrouping.stacks(photos, metadata: sortMetadata)
     }
     private var browseSelectionIndex: Int? { browsePhotos.firstIndex { $0.id == selection } }
@@ -368,8 +382,13 @@ private struct ContentView: View {
     }
     private var currentProgress: PhotoFolderProgress? {
         guard savedProgress != nil else { return nil }
+        return progressSnapshot
+    }
+    private var progressSnapshot: PhotoFolderProgress? {
+        guard let folder else { return nil }
         return PhotoFolderProgress(photos: photos, selection: selection, showsPreview: isPreviewOpen,
-                                   eventGrouping: eventGrouping)
+                                   eventGrouping: eventGrouping, folder: folder,
+                                   preservingSubfoldersFrom: includesSubfolders ? nil : (hiddenSubfolderProgress ?? savedProgress))
     }
     private var showsPreview: Bool { isPreviewOpen && !waitingForSearch && selectedIndex != nil }
     private var fullScreenIndex: Int? {
@@ -391,6 +410,9 @@ private struct ContentView: View {
         .task(id: sortMetadataKeys) { await loadSortMetadata() }
         .onChange(of: sidebarSearchEnabled) { enabled in
             if !enabled { setSearchText("") }
+        }
+        .onChange(of: !subfolderBrowsingEnabled && !busy && !refreshInProgress && reviewSheet == nil) { shouldDisable in
+            if shouldDisable { disableSubfolderBrowsing() }
         }
         .onChange(of: waitingForSearch) { waiting in
             if !waiting && searching { reconcileSearchSelection() }
@@ -664,12 +686,15 @@ private struct ContentView: View {
                     }
                     .disabled(safeMode || photos.isEmpty)
                     .help(safeMode ? "Проверки недоступны в безопасном режиме"
-                          : "Проверки по всей открытой папке, независимо от фильтра и поиска в списке")
+                          : "Проверки: \(folderScope), независимо от фильтра и поиска в списке")
                     Menu("Действия…") {
-                        Button("Переименовать файлы…", action: prepareRename)
-                            .disabled(safeMode || photos.isEmpty)
-                        Button("Конвертировать HEIC в JPEG…") { prepareConversion() }
-                            .disabled(safeMode || !photos.contains(where: HEICConversion.supports))
+                        Button(includesSubfolders ? "Переименовать файлы верхнего уровня…" : "Переименовать файлы…",
+                               action: prepareRename)
+                            .disabled(safeMode || topLevelPhotos.isEmpty)
+                        Button(includesSubfolders ? "Конвертировать HEIC верхнего уровня…" : "Конвертировать HEIC в JPEG…") {
+                            prepareConversion()
+                        }
+                        .disabled(safeMode || !topLevelPhotos.contains(where: HEICConversion.supports))
                         compressionAction(for: photos, scope: .folder)
                         Divider()
                         Button("Журнал файловых операций…", action: showJournal)
@@ -682,6 +707,13 @@ private struct ContentView: View {
                 }
                 .fixedSize(horizontal: true, vertical: false)
                 if folderExpanded && folder != nil {
+                    if subfolderBrowsingEnabled && hasSubfolders {
+                        Toggle("Включить подпапки", isOn: Binding(
+                            get: { includesSubfolders }, set: setIncludesSubfolders
+                        ))
+                        .disabled(refreshInProgress)
+                        .help("Показывает вложенные снимки. Проверки и отбор по всей папке также включают подпапки.")
+                    }
                     sortControls
                     filterControls
                 }
@@ -734,8 +766,9 @@ private struct ContentView: View {
     private var sortControls: some View {
         Menu {
             Toggle("Событийные стопки", isOn: $eventGrouping.isEnabled)
+                .disabled(includesSubfolders)
             Divider()
-            if eventGrouping.isEnabled {
+            if usesEventStacks {
                 Picker("Пауза между стопками", selection: $eventGrouping.gapMinutes) {
                     ForEach([1, 2, 5, 10, 15, 30, 60, 120], id: \.self) { minutes in
                         Text("\(minutes) мин").tag(minutes)
@@ -763,7 +796,7 @@ private struct ContentView: View {
             }
         } label: {
             HStack {
-                if eventGrouping.isEnabled {
+                if usesEventStacks {
                     Label("Событийные стопки · \(eventGrouping.gapMinutes) мин", systemImage: "square.stack")
                 } else {
                     Label("Сортировка: \(sortTitle(sort.field))", systemImage: sort.ascending ? "arrow.up" : "arrow.down")
@@ -776,7 +809,7 @@ private struct ContentView: View {
             }
         }
         .menuStyle(.borderedButton)
-        .accessibilityValue(eventGrouping.isEnabled ? "По времени съёмки" : sort.ascending ? "По возрастанию" : "По убыванию")
+        .accessibilityValue(usesEventStacks ? "По времени съёмки" : sort.ascending ? "По возрастанию" : "По убыванию")
     }
 
     private func sortTitle(_ field: PhotoSort.Field) -> String {
@@ -1035,6 +1068,14 @@ private struct ContentView: View {
                             }
                         }
                     }
+                } else if sidebarSection == .folder, includesSubfolders, let folder {
+                    ForEach(subfolderRows(entries, root: folder)) { row in
+                        if let photo = row.photo {
+                            photoRow(photo, selected: selectedIDs.contains(photo.id), reopenID: reopenID, depth: row.depth)
+                        } else {
+                            subfolderHeader(row)
+                        }
+                    }
                 } else {
                     ForEach(entries) { photo in
                         photoRow(photo, selected: selectedIDs.contains(photo.id), reopenID: reopenID)
@@ -1063,7 +1104,67 @@ private struct ContentView: View {
         }
     }
 
-    private func photoRow(_ photo: Photo, selected: Bool, reopenID: URL?) -> some View {
+    private struct SubfolderRow: Identifiable {
+        let id: String
+        let depth: Int
+        var photo: Photo?
+    }
+
+    private func subfolderRows(_ photos: [Photo], root: URL) -> [SubfolderRow] {
+        var photosByFolder: [String: [Photo]] = [:]
+        var branches: [String: Set<String>] = [:]
+        for photo in photos {
+            guard let path = PhotoFolder.relativePath(of: photo.url, in: root) else { continue }
+            var parent = ""
+            for name in path.split(separator: "/").dropLast() {
+                let child = parent.isEmpty ? String(name) : "\(parent)/\(name)"
+                branches[parent, default: []].insert(child)
+                parent = child
+            }
+            photosByFolder[parent, default: []].append(photo)
+        }
+        var result: [SubfolderRow] = []
+        func appendRows(in parent: String, depth: Int) {
+            let ordered = branches[parent]?.sorted {
+                let order = $0.localizedStandardCompare($1)
+                return order == .orderedSame ? $0 < $1 : order == .orderedAscending
+            } ?? []
+            for child in ordered {
+                result.append(SubfolderRow(id: child, depth: depth))
+                if !collapsedSubfolders.contains(child) { appendRows(in: child, depth: depth + 1) }
+            }
+            for photo in photosByFolder[parent] ?? [] {
+                result.append(SubfolderRow(id: photo.url.path, depth: depth, photo: photo))
+            }
+        }
+        appendRows(in: "", depth: 0)
+        return result
+    }
+
+    private func subfolderHeader(_ row: SubfolderRow) -> some View {
+        let collapsed = collapsedSubfolders.contains(row.id)
+        let name = row.id.split(separator: "/").last.map(String.init) ?? row.id
+        return Button {
+            if collapsed { collapsedSubfolders.remove(row.id) }
+            else { collapsedSubfolders.insert(row.id) }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: collapsed ? "chevron.right" : "chevron.down")
+                    .frame(width: 14)
+                    .accessibilityHidden(true)
+                Label(name, systemImage: "folder")
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .padding(.leading, CGFloat(row.depth) * 14)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .font(.subheadline.weight(.semibold))
+        .accessibilityValue(Text(collapsed ? "Свёрнуто" : "Раскрыто"))
+    }
+
+    private func photoRow(_ photo: Photo, selected: Bool, reopenID: URL?, depth: Int = 0) -> some View {
         HStack {
             Image(systemName: photo.keep ? "checkmark.circle.fill" : photo.isReviewed ? "circle" : "circle.dotted")
                 .foregroundStyle(photo.keep ? Color.accentColor : .secondary)
@@ -1080,6 +1181,8 @@ private struct ContentView: View {
                     .accessibilityLabel("Оценка: \(rating) из 5")
             }
         }
+        .padding(.leading, CGFloat(depth) * 14)
+        .help(includesSubfolders ? photo.url.path : photo.name)
         .contentShape(Rectangle())
         .background {
             NeutralPhotoListHighlight(onClick: photo.id == reopenID ? {
@@ -1223,7 +1326,8 @@ private struct ContentView: View {
             }
             if !safeMode {
                 let canResize = single && PhotoResize.supports(first)
-                let canConvert = targets.contains(where: HEICConversion.supports)
+                let canConvert = targets.contains(where: HEICConversion.supports) &&
+                    targets.allSatisfy { $0.url.deletingLastPathComponent() == first.url.deletingLastPathComponent() }
                 if !single || canResize || canConvert { Divider() }
                 if canResize {
                     Button {
@@ -1771,6 +1875,10 @@ private struct ContentView: View {
         savedProgress = nil
         photos = []
         folder = nil
+        includesSubfolders = false
+        hasSubfolders = false
+        hiddenSubfolderProgress = nil
+        collapsedSubfolders.removeAll()
         showsAllRecentFolders = false
         hoveredRecentFolder = nil
         eventGrouping = PhotoEventGrouping()
@@ -1812,17 +1920,19 @@ private struct ContentView: View {
             defer { loading = false }
             do {
                 let store = AppData.progress
-                let (loaded, stored, historyPath) = try await Task.detached(priority: .userInitiated) {
-                    (try PhotoFolder.load(url), Result { try store.load(for: url) },
+                let (listing, stored, historyPath) = try await Task.detached(priority: .userInitiated) {
+                    (try PhotoFolder.listing(url), Result { try store.load(for: url) },
                      url.resolvingSymlinksInPath().standardizedFileURL.path)
                 }.value
+                let loaded = listing.photos
                 let restored: (photos: [Photo], selection: URL?, showsPreview: Bool)
                 switch stored {
                 case .success(let progress):
-                    restored = progress?.restoring(loaded) ?? (loaded, nil, false)
+                    restored = progress?.restoring(loaded, in: url) ?? (loaded, nil, false)
                     eventGrouping = progress?.eventGrouping ?? PhotoEventGrouping()
                     savedProgress = PhotoFolderProgress(photos: restored.photos, selection: restored.selection,
-                                                        showsPreview: restored.showsPreview, eventGrouping: eventGrouping)
+                                                        showsPreview: restored.showsPreview, eventGrouping: eventGrouping,
+                                                        folder: url, preservingSubfoldersFrom: progress)
                 case .failure(let error):
                     restored = (loaded, nil, false)
                     eventGrouping = PhotoEventGrouping()
@@ -1832,6 +1942,10 @@ private struct ContentView: View {
                 }
                 photos = restored.photos
                 folder = url
+                includesSubfolders = false
+                hasSubfolders = listing.hasSubfolders
+                hiddenSubfolderProgress = nil
+                collapsedSubfolders.removeAll()
                 recentFolders.record(historyPath)
                 saveRecentFolders()
                 restoreFolderView(selection: restored.selection, showsPreview: restored.showsPreview)
@@ -1841,24 +1955,66 @@ private struct ContentView: View {
         }
     }
 
+    private func setIncludesSubfolders(_ enabled: Bool) {
+        guard enabled != includesSubfolders, let folder, !busy, !refreshInProgress,
+              reviewSheet == nil, notice == nil else { return }
+        if !enabled {
+            disableSubfolderBrowsing()
+            return
+        }
+        guard subfolderBrowsingEnabled, hasSubfolders else { return }
+        let progress = progressSnapshot
+        loading = true
+        Task {
+            defer { loading = false }
+            do {
+                let listing = try await Task.detached(priority: .userInitiated) {
+                    try PhotoFolder.listing(folder, includingSubfolders: true)
+                }.value
+                hasSubfolders = listing.hasSubfolders
+                guard subfolderBrowsingEnabled, hasSubfolders else { return }
+                let restored = progress?.restoring(listing.photos, in: folder).photos ?? listing.photos
+                photos = PhotoFolder.updates(from: restored, preserving: photos) ?? photos
+                includesSubfolders = true
+                hiddenSubfolderProgress = nil
+                previewDetails = nil
+                previewRevision += 1
+                reconcileSearchSelection()
+            } catch {
+                notice = Notice(title: "Не удалось изменить просмотр подпапок", message: error.localizedDescription)
+            }
+        }
+    }
+
+    private func disableSubfolderBrowsing() {
+        guard includesSubfolders else { return }
+        hiddenSubfolderProgress = progressSnapshot
+        photos = topLevelPhotos
+        includesSubfolders = false
+        reconcileSearchSelection()
+    }
+
     @MainActor private func refreshFolder(_ url: URL) async {
         guard !Task.isCancelled, !busy, !refreshInProgress, reviewSheet == nil, notice == nil, folder == url else { return }
         refreshInProgress = true
         defer { refreshInProgress = false }
         let snapshot = photos
+        let includesSubfolders = includesSubfolders
         let clock = ContinuousClock()
         let indicatorDeadline = clock.now + .milliseconds(500)
 
         do {
             let result = await Task.detached(priority: .userInitiated) {
-                try PhotoFolder.load(url)
+                try PhotoFolder.listing(url, includingSubfolders: includesSubfolders)
             }.result
             try await clock.sleep(until: indicatorDeadline)
-            let loaded = try result.get()
+            let listing = try result.get()
             guard !Task.isCancelled, folder == url, !busy, reviewSheet == nil, notice == nil else { return }
             // A file operation may finish while the read is in flight; don't apply an older listing.
-            guard PhotoFolder.hasSameFiles(photos, as: snapshot),
-                  let updated = PhotoFolder.updates(from: loaded, preserving: photos) else { return }
+            guard PhotoFolder.hasSameFiles(photos, as: snapshot) else { return }
+            hasSubfolders = listing.hasSubfolders
+            defer { if !hasSubfolders { disableSubfolderBrowsing() } }
+            guard let updated = PhotoFolder.updates(from: listing.photos, preserving: photos) else { return }
 
             let previousIndex = browseSelectionIndex
             let selectedPhoto = selectedIndex.map { photos[$0] }
@@ -1895,16 +2051,18 @@ private struct ContentView: View {
     }
 
     private var cleanupScopeDescription: String {
-        guard cleanupScope == .currentSection else { return "Область: вся открытая папка, независимо от фильтра и поиска." }
+        guard cleanupScope == .currentSection else { return "Область: \(folderScope), независимо от фильтра и поиска." }
         let searchDescription = searching ? " · поиск «\(searchText.trimmingCharacters(in: .whitespacesAndNewlines))»" : ""
-        if sidebarSection == .favorites { return "Область: избранные фото открытой папки\(searchDescription)." }
+        if sidebarSection == .favorites {
+            return "Область: избранное · \(folderScope)\(searchDescription)."
+        }
         let title: String
         if case .ratingRange(let range) = filter {
             title = "\(range.lowerBound)–\(range.upperBound) ★"
         } else {
             title = filterTitle(filter)
         }
-        return "Область: открытая папка · фильтр «\(title)»\(searchDescription)."
+        return "Область: \(folderScope) · фильтр «\(title)»\(searchDescription)."
     }
 
     private func reviewSelectedPhotos() -> Bool {
@@ -1969,8 +2127,9 @@ private struct ContentView: View {
     }
 
     private func prepareRename() {
-        guard !safeMode, !busy, let folder, !photos.isEmpty else { return }
-        let snapshot = photos
+        guard !safeMode, !busy, let folder else { return }
+        let snapshot = topLevelPhotos
+        guard !snapshot.isEmpty else { return }
         runScan("Читаем метаданные…", failureTitle: "Не удалось подготовить переименование") {
             try PhotoRenameFolder(folder: folder, photos: snapshot)
         } review: { .rename($0) }
@@ -1985,7 +2144,7 @@ private struct ContentView: View {
             let result = await Task.detached(priority: .userInitiated) { plan.apply() }.value
             if !result.renamed.isEmpty {
                 photos = photos.map { result.renamed[$0.id] ?? $0 }
-                    .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+                    .sorted(by: PhotoFolder.namePrecedes)
                 remapFavoritesAndSelection(result.renamed.mapValues(\.id))
                 previewDetails = nil
                 previewRevision += 1
@@ -2036,6 +2195,7 @@ private struct ContentView: View {
         restoringFiles = true
         journalRefreshIssue = nil
         let openFolder = folder
+        let includesSubfolders = includesSubfolders
         Task {
             defer { restoringFiles = false; fileWriteInProgress = false }
             let (updated, restored) = await Task.detached(priority: .userInitiated) {
@@ -2056,7 +2216,12 @@ private struct ContentView: View {
                     if !replacements.isEmpty { remapFavoritesAndSelection(replacements) }
                     return
                 }
-                var loaded = try await Task.detached(priority: .userInitiated) { try PhotoFolder.load(openFolder) }.value
+                let listing = try await Task.detached(priority: .userInitiated) {
+                    try PhotoFolder.listing(openFolder, includingSubfolders: includesSubfolders)
+                }.value
+                hasSubfolders = listing.hasSubfolders
+                defer { if !hasSubfolders { disableSubfolderBrowsing() } }
+                var loaded = listing.photos
                 if !renames.isEmpty {
                     let sources = Dictionary(uniqueKeysWithValues: photos.map { ($0.id, $0) })
                     let movesByOriginal = Dictionary(uniqueKeysWithValues: renames.map { ($0.original, $0) })
@@ -2099,7 +2264,22 @@ private struct ContentView: View {
 
     private func prepareConversion(only photoID: URL? = nil, from targets: [Photo]? = nil) {
         guard !safeMode, !busy, let folder else { return }
-        let conversion = HEICConversion(folder: folder, photos: targets ?? photos, only: photoID)
+        let source: [Photo]
+        let destination: URL
+        if let photoID {
+            guard let photo = photos.first(where: { $0.id == photoID }) else { return }
+            source = [photo]
+            destination = photo.url.deletingLastPathComponent()
+        } else if let targets {
+            guard let first = targets.first else { return }
+            destination = first.url.deletingLastPathComponent()
+            guard targets.allSatisfy({ $0.url.deletingLastPathComponent() == destination }) else { return }
+            source = targets
+        } else {
+            source = topLevelPhotos
+            destination = folder
+        }
+        let conversion = HEICConversion(folder: destination, photos: source, only: photoID)
         guard conversion.count > 0 else { return }
         reviewSheet = .convert(conversion)
     }
@@ -2117,7 +2297,7 @@ private struct ContentView: View {
                 }.value
                 photos.removeAll { result.replacements[$0.id] != nil }
                 photos.append(contentsOf: result.copies)
-                photos.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+                photos.sort(by: PhotoFolder.namePrecedes)
                 remapFavoritesAndSelection(result.replacements)
                 restoreBrowseSelection(at: previousIndex)
                 var summary = "Создано копий JPEG: \(result.copies.count)."
@@ -2191,7 +2371,7 @@ private struct ContentView: View {
                     PhotoCopies.compress(targets, using: preset)
                 }.value
                 photos.append(contentsOf: result.copies)
-                photos.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+                photos.sort(by: PhotoFolder.namePrecedes)
                 let summary = "Создано уменьшенных копий: \(result.copies.count). Оригиналы сохранены."
                 guard !result.copies.isEmpty else {
                     reportBatch(summary: summary, failures: result.failures, successTitle: "Сжатие завершено",
@@ -2220,7 +2400,7 @@ private struct ContentView: View {
                 try PhotoCopies.resize(resize, using: options, requiresSavings: !keepingOriginal)
             }.value
             photos.append(contentsOf: result.copies)
-            photos.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            photos.sort(by: PhotoFolder.namePrecedes)
             if keepingOriginal, sidebarSection == .folder, let copy = result.copies.first, filter.includes(copy) {
                 listSelection.select(copy.id)
             }
@@ -2526,6 +2706,7 @@ struct CleanupSheet: View {
         let isReplacingOriginals = plan.replacementFailures != nil
         let target: PhotoRemovalDestination = isReplacingOriginals ? .trash : destination
         let replacementTitle = plan.isSinglePhoto ? "Заменить оригинал копией?" : "Заменить оригиналы уменьшенными копиями?"
+        let showSourceFolders = Set(plan.photos.map { $0.url.deletingLastPathComponent() }).count > 1
         VStack(alignment: .leading, spacing: 14) {
             Text(isReplacingOriginals ? replacementTitle : "Переместить фото?")
                 .font(.title2.bold())
@@ -2571,10 +2752,17 @@ struct CleanupSheet: View {
                 HStack(spacing: 10) {
                     PhotoThumbnail(url: photo.url, width: 88, height: 66, quarterTurns: photo.previewQuarterTurns)
                         .id(photo.fileVersion)
-                    Text(photo.name)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .help(photo.name)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(photo.name)
+                        if showSourceFolders {
+                            Text(photo.url.deletingLastPathComponent().path)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(photo.url.path)
                     Spacer()
                     if let rating = photo.rating { Text("\(rating) ★").foregroundStyle(.secondary) }
                 }

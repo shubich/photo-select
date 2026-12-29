@@ -270,16 +270,63 @@ public struct PhotoStorageSummary: Sendable {
 }
 
 public enum PhotoFolder {
-    public static func load(_ folder: URL) throws -> [Photo] {
-        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .contentTypeKey]
-        return try FileManager.default.contentsOfDirectory(
-            at: folder, includingPropertiesForKeys: Array(keys), options: .skipsHiddenFiles
-        ).compactMap { url -> Photo? in
-            let values = try url.resourceValues(forKeys: keys)
-            guard values.isRegularFile == true, values.isSymbolicLink != true,
-                  values.contentType?.conforms(to: .image) == true else { return nil }
-            return try Photo(url: url)
-        }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    public struct Listing: Sendable {
+        public let photos: [Photo]
+        public let hasSubfolders: Bool
+    }
+
+    public static func load(_ folder: URL, includingSubfolders: Bool = false) throws -> [Photo] {
+        try listing(folder, includingSubfolders: includingSubfolders).photos
+    }
+
+    public static func listing(_ folder: URL, includingSubfolders: Bool = false) throws -> Listing {
+        struct DirectoryIdentity: Hashable {
+            let volume: AnyHashable
+            let file: AnyHashable
+        }
+        let identityKeys: Set<URLResourceKey> = [.fileResourceIdentifierKey, .volumeIdentifierKey, .isSymbolicLinkKey]
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .contentTypeKey, .isDirectoryKey, .isPackageKey]
+        let propertyKeys = Array(keys)
+        var pending = [folder]
+        var visited: Set<DirectoryIdentity> = []
+        var photos: [Photo] = []
+        var hasSubfolders = false
+        while var directory = pending.popLast() {
+            if includingSubfolders {
+                directory.removeAllCachedResourceValues()
+                let values = try directory.resourceValues(forKeys: identityKeys)
+                if directory != folder && values.isSymbolicLink == true { continue }
+                if let volume = values.volumeIdentifier as? AnyHashable,
+                   let file = values.fileResourceIdentifier as? AnyHashable,
+                   !visited.insert(DirectoryIdentity(volume: volume, file: file)).inserted { continue }
+            }
+            let entries = try FileManager.default.contentsOfDirectory(
+                at: directory, includingPropertiesForKeys: propertyKeys, options: .skipsHiddenFiles
+            )
+            for url in entries {
+                let values = try url.resourceValues(forKeys: keys)
+                guard values.isSymbolicLink != true else { continue }
+                if values.isDirectory == true, values.isPackage != true {
+                    hasSubfolders = true
+                    if includingSubfolders { pending.append(url) }
+                } else if values.isRegularFile == true, values.contentType?.conforms(to: .image) == true {
+                    photos.append(try Photo(url: url))
+                }
+            }
+        }
+        return Listing(photos: photos.sorted(by: namePrecedes), hasSubfolders: hasSubfolders)
+    }
+
+    public static func namePrecedes(_ first: Photo, _ second: Photo) -> Bool {
+        let order = first.name.localizedStandardCompare(second.name)
+        return order == .orderedSame ? first.url.path < second.url.path : order == .orderedAscending
+    }
+
+    public static func relativePath(of url: URL, in folder: URL) -> String? {
+        let path = url.standardizedFileURL.pathComponents
+        let root = folder.standardizedFileURL.pathComponents
+        guard path.count > root.count, path.starts(with: root) else { return nil }
+        return path.dropFirst(root.count).joined(separator: "/")
     }
 
     public static func hasSameFiles(_ first: [Photo], as second: [Photo]) -> Bool {
