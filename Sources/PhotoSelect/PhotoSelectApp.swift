@@ -20,7 +20,10 @@ struct PhotoSelectApp: App {
                 .frame(minWidth: 1130, minHeight: 500)
         }
         .defaultSize(width: 1150, height: 700)
-        .commands { PhotoAppCommands() }
+        .commands {
+            PhotoAppCommands()
+            PhotoCullingCommands()
+        }
 
         Window("Руководство по «Фотоотбору»", id: PhotoAppCommands.guideWindowID) {
             PhotoGuideView()
@@ -418,6 +421,24 @@ private struct ContentView: View {
     private var fullScreenIndex: Int? {
         isFullScreen && showsPreview && !loading && scanActivity == nil ? selectedIndex : nil
     }
+    private var cullingTargets: [Photo] {
+        if let index = fullScreenIndex { return [photos[index]] }
+        return selectedPhotos
+    }
+    private var canUseCullingCommands: Bool {
+        !busy && !refreshInProgress && reviewSheet == nil && notice == nil && !confirmingKeepReset && comparison == nil
+    }
+    private var cullingActions: PhotoCullingActions {
+        guard canUseCullingCommands else { return PhotoCullingActions() }
+        let entries = browsePhotos
+        let hasTargets = fullScreenIndex != nil || entries.contains { listSelection.ids.contains($0.id) }
+        return PhotoCullingActions(
+            toggleKeep: hasTargets && !safeMode ? toggleKeepMark : nil,
+            rate: hasTargets ? rate : nil,
+            nextUnreviewed: listSelection.nextUnreviewed(in: entries) != nil ? openNextUnreviewed : nil
+        )
+    }
+
     private var shortcutMode: PhotoShortcutMode {
         switch reviewSheet {
         case .matches: return reviewShortcutMode ?? .matches
@@ -446,6 +467,7 @@ private struct ContentView: View {
                 workspace
             }
         }
+        .focusedSceneValue(\.photoCullingActions, cullingActions)
         .background(WindowFullScreen(isFullScreen: $isFullScreen, request: fullScreenRequest))
         .onAppear { currentShortcutMode = shortcutMode }
         .onChange(of: shortcutMode) { currentShortcutMode = $0 }
@@ -1654,9 +1676,7 @@ private struct ContentView: View {
                 }
                 Spacer()
                 deleteButton
-                Button {
-                    setKeepMark(!allKept)
-                } label: {
+                Button(action: toggleKeepMark) {
                     Label(allKept ? "Отмечено: оставить" : "Оставить",
                           systemImage: allKept ? "checkmark.circle.fill" : "checkmark.circle")
                 }
@@ -1886,8 +1906,13 @@ private struct ContentView: View {
         listSelection.reconcile(in: browsePhotos.map(\.id), fallback: index)
     }
 
+    private func openNextUnreviewed() {
+        guard canUseCullingCommands, let next = listSelection.nextUnreviewed(in: browsePhotos) else { return }
+        openPreview(next)
+    }
+
     private func updateSelectedPhotos(_ update: (inout Photo) -> Void) {
-        let ids = Set(selectedPhotos.map(\.id))
+        let ids = Set(cullingTargets.map(\.id))
         guard !ids.isEmpty else { return }
         let previousIndex = ids.count == 1 ? browseSelectionIndex : nil
         for index in photos.indices where ids.contains(photos[index].id) {
@@ -1896,8 +1921,9 @@ private struct ContentView: View {
         restoreBrowseSelection(at: previousIndex)
     }
 
-    private func setKeepMark(_ keep: Bool) {
+    private func toggleKeepMark() {
         guard !safeMode else { return }
+        let keep = !cullingTargets.allSatisfy(\.keep)
         updateSelectedPhotos { $0.keep = keep }
     }
 

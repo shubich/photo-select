@@ -15,6 +15,11 @@ public struct PhotoListSelection {
         visible.filter { ids.contains($0.id) }
     }
 
+    public func nextUnreviewed(in visible: [Photo]) -> URL? {
+        let start = visible.firstIndex { $0.id == preview }.map { $0 + 1 } ?? 0
+        return visible.dropFirst(start).first { !$0.isReviewed }?.id
+    }
+
     public mutating func select(_ id: URL?) {
         ids = id.map { [$0] } ?? []
         preview = id

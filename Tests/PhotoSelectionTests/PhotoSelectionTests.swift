@@ -278,6 +278,26 @@ final class PhotoSelectionTests: XCTestCase {
         }
     }
 
+    func testNextUnreviewedUsesVisibleOrderWithoutWrappingOrSelectingAnything() throws {
+        try withFolder { folder in
+            let urls = try (1...5).map { try makeFile("photo\($0).jpg", in: folder) }
+            var photos = try urls.map(Photo.init(url:))
+            photos[2].isReviewed = true
+            let visible = [photos[3], photos[1], photos[2], photos[0]]
+            var selection = PhotoListSelection()
+
+            XCTAssertEqual(selection.nextUnreviewed(in: visible), urls[3])
+            selection.select(urls[1])
+            XCTAssertEqual(selection.nextUnreviewed(in: visible), urls[0])
+            XCTAssertEqual(selection.preview, urls[1])
+            selection.select(urls[0])
+            XCTAssertNil(selection.nextUnreviewed(in: visible))
+            selection.select(urls[4])
+            XCTAssertEqual(selection.nextUnreviewed(in: visible), urls[3])
+            XCTAssertNil(selection.nextUnreviewed(in: [photos[2]]))
+        }
+    }
+
     func testListSelectionPreviewsAddedRowsAndDoesNotRestoreHiddenRows() throws {
         try withFolder { folder in
             let ids = try (1...5).map { try makeFile("photo\($0).jpg", in: folder) }
