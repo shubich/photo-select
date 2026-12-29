@@ -6,6 +6,7 @@ struct PhotoSeriesReview: View {
     let destination: PhotoRemovalDestination
     let favoritePaths: Set<String>
     let canRemove: Bool
+    @Binding var shortcutMode: PhotoShortcutMode?
     let onClean: (CleanupPlan, PhotoRemovalDestination) async -> CleanupResult?
     let onClose: () -> Void
     @State private var result: PhotoSeriesQuality
@@ -16,11 +17,13 @@ struct PhotoSeriesReview: View {
     @State private var removalIssue: String?
 
     init(result: PhotoSeriesQuality, destination: PhotoRemovalDestination, favoritePaths: Set<String>,
-         canRemove: Bool, onClean: @escaping (CleanupPlan, PhotoRemovalDestination) async -> CleanupResult?,
+         canRemove: Bool, shortcutMode: Binding<PhotoShortcutMode?>,
+         onClean: @escaping (CleanupPlan, PhotoRemovalDestination) async -> CleanupResult?,
          onClose: @escaping () -> Void) {
         self.destination = destination
         self.favoritePaths = favoritePaths
         self.canRemove = canRemove
+        _shortcutMode = shortcutMode
         self.onClean = onClean
         self.onClose = onClose
         _result = State(initialValue: result)
@@ -41,6 +44,13 @@ struct PhotoSeriesReview: View {
         }
         .frame(minWidth: 800)
         .interactiveDismissDisabled(moving)
+        .onAppear { shortcutMode = activeShortcutMode }
+        .onChange(of: activeShortcutMode) { shortcutMode = $0 }
+    }
+
+    private var activeShortcutMode: PhotoShortcutMode {
+        if moving { return .working }
+        return pendingRemoval == nil ? .series : .cleanup
     }
 
     private var review: some View {
@@ -108,12 +118,9 @@ struct PhotoSeriesReview: View {
         }
         .padding(16)
         .background(WindowKeyMonitor { key, repeatKey in
-            switch key {
-            case NSBackspaceCharacter, NSDeleteCharacter, NSDeleteFunctionKey:
-                if !repeatKey { requestRemoval() }
-                return true
-            default: return false
-            }
+            guard PhotoShortcut.deleteKeys.contains(key) else { return false }
+            if !repeatKey { requestRemoval() }
+            return true
         })
     }
 

@@ -10,14 +10,22 @@ struct PhotoSelectApp: App {
     @State private var fileWriteInProgress = false
     @State private var resetBlocked = false
     @State private var dataGeneration = UUID()
+    @State private var shortcutMode: PhotoShortcutMode = .welcome
 
     var body: some Scene {
         Window("Фотоотбор", id: "main") {
-            ContentView(fileWriteInProgress: $fileWriteInProgress, resetBlocked: $resetBlocked)
+            ContentView(fileWriteInProgress: $fileWriteInProgress, resetBlocked: $resetBlocked,
+                        currentShortcutMode: $shortcutMode)
                 .id(dataGeneration)
                 .frame(minWidth: 1130, minHeight: 500)
         }
         .defaultSize(width: 1150, height: 700)
+        .commands { PhotoShortcutHelpCommands() }
+
+        Window("Все горячие клавиши", id: PhotoShortcutHelpCommands.windowID) {
+            PhotoShortcutsView(mode: shortcutMode)
+        }
+        .defaultSize(width: 520, height: 465)
 
         Settings {
             PhotoSelectSettings(fileWriteInProgress: fileWriteInProgress,
@@ -223,6 +231,7 @@ private final class PhotoSelectDelegate: NSObject, NSApplicationDelegate {
 private struct ContentView: View {
     @Binding var fileWriteInProgress: Bool
     @Binding var resetBlocked: Bool
+    @Binding var currentShortcutMode: PhotoShortcutMode
     @AppStorage(FileSafetySettings.safeModeKey) private var safeMode = false
     @AppStorage(FileSafetySettings.savesRotationKey) private var savesRotation = true
     @AppStorage(RemovalSettings.folderPathKey) private var removalFolderPath = ""
@@ -303,6 +312,7 @@ private struct ContentView: View {
     @State private var mode: CleanupMode = .unmarked
     @State private var threshold = 2
     @State private var reviewSheet: ReviewSheet?
+    @State private var reviewShortcutMode: PhotoShortcutMode?
     @State private var fileJournal: PhotoFileJournal?
     @State private var journalIssue: String?
     @State private var journalRefreshIssue: String?
@@ -396,6 +406,22 @@ private struct ContentView: View {
     private var fullScreenIndex: Int? {
         isFullScreen && showsPreview && !loading && scanActivity == nil ? selectedIndex : nil
     }
+    private var shortcutMode: PhotoShortcutMode {
+        switch reviewSheet {
+        case .matches: return reviewShortcutMode ?? .matches
+        case .seriesQuality: return reviewShortcutMode ?? .series
+        case .similarSearch: return .similarSearch
+        case .cleanup: return .cleanup
+        case .some: return .dialog
+        case .none: break
+        }
+        if notice != nil || confirmingKeepReset { return .dialog }
+        if busy { return .working }
+        if comparison != nil { return .comparison }
+        if fullScreenIndex != nil { return .fullScreen }
+        if showsPreview { return .preview }
+        return folder == nil ? .welcome : .grid
+    }
 
     var body: some View {
         Group {
@@ -409,6 +435,8 @@ private struct ContentView: View {
             }
         }
         .background(WindowFullScreen(isFullScreen: $isFullScreen, request: fullScreenRequest))
+        .onAppear { currentShortcutMode = shortcutMode }
+        .onChange(of: shortcutMode) { currentShortcutMode = $0 }
         .task(id: sortMetadataKeys) { await loadSortMetadata() }
         .onChange(of: sidebarSearchEnabled) { enabled in
             if !enabled { setSearchText("") }
@@ -438,7 +466,7 @@ private struct ContentView: View {
                     comparison?.step(offset)
                     return true
                 }
-                if key == 0x1B {
+                if key == PhotoShortcut.escape {
                     if !isRepeat { comparison = nil }
                     return true
                 }
@@ -463,11 +491,11 @@ private struct ContentView: View {
                 return true
             }
             switch key {
-            case NSCarriageReturnCharacter, NSEnterCharacter:
+            case _ where PhotoShortcut.enterKeys.contains(key):
                 guard !showsPreview, !busy, reviewSheet == nil, notice == nil, let selection else { return false }
                 if !isRepeat { openPreview(selection) }
                 return true
-            case 0x1B: // Escape
+            case PhotoShortcut.escape:
                 guard reviewSheet == nil, notice == nil, isFullScreen || !listSelection.ids.isEmpty else { return false }
                 if !isRepeat {
                     if showsPreview || isFullScreen {
@@ -478,14 +506,17 @@ private struct ContentView: View {
                     }
                 }
                 return true
-            case NSBackspaceCharacter, NSDeleteCharacter, NSDeleteFunctionKey:
+            case _ where PhotoShortcut.deleteKeys.contains(key):
                 if safeMode { return true }
                 return !isRepeat && reviewSelectedPhotos()
             default:
                 return false
             }
         })
-        .sheet(item: $reviewSheet, onDismiss: startPendingResize) { sheet in
+        .sheet(item: $reviewSheet, onDismiss: {
+            reviewShortcutMode = nil
+            startPendingResize()
+        }) { sheet in
             switch sheet {
             case .cleanup(let plan, let challenge):
                 CleanupSheet(plan: plan, destination: removalDestination, favoritePaths: favoritePaths,
@@ -493,7 +524,7 @@ private struct ContentView: View {
                              onCancel: { reviewSheet = nil })
             case .matches(let kind, let result):
                 MatchReview(kind: kind, result: result, destination: removalDestination,
-                            favoritePaths: favoritePaths, onCleanGroup: clean,
+                            favoritePaths: favoritePaths, shortcutMode: $reviewShortcutMode, onCleanGroup: clean,
                             onClose: { reviewSheet = nil })
             case .similarSearch(let search):
                 SimilarSearchSheet(search: search,
@@ -501,7 +532,7 @@ private struct ContentView: View {
                                    onClose: { reviewSheet = nil })
             case .seriesQuality(let result):
                 PhotoSeriesReview(result: result, destination: removalDestination, favoritePaths: favoritePaths,
-                                  canRemove: !safeMode && !refreshInProgress,
+                                  canRemove: !safeMode && !refreshInProgress, shortcutMode: $reviewShortcutMode,
                                   onClean: clean, onClose: { reviewSheet = nil })
             case .integrity(let result):
                 IntegrityReview(result: result, destination: removalDestination, favoritePaths: favoritePaths,
@@ -683,7 +714,7 @@ private struct ContentView: View {
                 }
                 HStack(spacing: 6) {
                     Button("Открыть папку…", action: openFolder)
-                        .keyboardShortcut("o", modifiers: .command)
+                        .keyboardShortcut(PhotoShortcut.openFolder)
                     Menu("Найти…") {
                         Button("Точные дубликаты") { scan(.duplicates) }
                             .disabled(photos.count < 2)
@@ -710,7 +741,7 @@ private struct ContentView: View {
                         Button("Журнал файловых операций…", action: showJournal)
                         Divider()
                         Button("Закрыть папку", action: closeFolder)
-                            .keyboardShortcut("w", modifiers: [.command, .shift])
+                            .keyboardShortcut(PhotoShortcut.closeFolder)
                             .disabled(!canCloseFolder)
                     }
                     .help("Действия для всей папки и журнал последней файловой операции")
@@ -1618,23 +1649,23 @@ private struct ContentView: View {
                           systemImage: allKept ? "checkmark.circle.fill" : "checkmark.circle")
                 }
                 .help("Отметить выбранные фото или снять отметку (пробел)")
-                .keyboardShortcut(.space, modifiers: [])
+                .keyboardShortcut(PhotoShortcut.keep)
                 .disabled(safeMode || targets.isEmpty)
                 HStack(spacing: 4) {
-                    ForEach(1...5, id: \.self) { rating in
+                    ForEach(PhotoShortcut.ratings, id: \.self) { rating in
                         Button { rate(rating) } label: {
                             let isFilled = commonRating >= rating
                             Image(systemName: isFilled ? "star.fill" : "star")
                                 .foregroundStyle(isFilled ? Color.yellow : Color.secondary)
                         }
                         .buttonStyle(.borderless)
-                        .keyboardShortcut(KeyEquivalent(Character(String(rating))), modifiers: [])
+                        .keyboardShortcut(PhotoShortcut.rating(rating))
                         .help("Оценка: \(rating) из 5")
                         .accessibilityLabel("Оценка: \(rating) из 5")
                     }
                     Button { rate(nil) } label: { Image(systemName: "xmark.circle") }
                         .buttonStyle(.borderless)
-                        .keyboardShortcut("0", modifiers: [])
+                        .keyboardShortcut(PhotoShortcut.clearRating)
                         .help("Снять оценку (0)")
                         .accessibilityLabel("Снять оценку")
                 }

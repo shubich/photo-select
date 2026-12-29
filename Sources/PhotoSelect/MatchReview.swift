@@ -7,6 +7,7 @@ struct MatchReview: View {
     let result: MatchResult
     let destination: PhotoRemovalDestination
     let favoritePaths: Set<String>
+    @Binding var shortcutMode: PhotoShortcutMode?
     let onCleanGroup: (CleanupPlan, PhotoRemovalDestination) async -> CleanupResult?
     let onClose: () -> Void
 
@@ -26,9 +27,17 @@ struct MatchReview: View {
 
     var body: some View {
         content.interactiveDismissDisabled(cleaningGroup || comparison != nil)
+            .onAppear { shortcutMode = activeShortcutMode }
+            .onChange(of: activeShortcutMode) { shortcutMode = $0 }
     }
 
     private var showsSummary: Bool { groupIndex == result.groups.count }
+    private var activeShortcutMode: PhotoShortcutMode {
+        if cleaningGroup { return .working }
+        if plan != nil { return .cleanup }
+        if enlargedIndex != nil { return .matchPreview }
+        return comparison == nil ? .matches : .comparison
+    }
 
     @ViewBuilder private var content: some View {
         if cleaningGroup {
@@ -48,7 +57,7 @@ struct MatchReview: View {
                 .background(WindowKeyMonitor { key, isRepeat in
                     if let direction = photoStep(for: key) {
                         self.comparison?.step(direction)
-                    } else if key == 0x1B {
+                    } else if key == PhotoShortcut.escape {
                         if !isRepeat { self.comparison = nil }
                     } else {
                         return false

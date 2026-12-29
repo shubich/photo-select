@@ -2,11 +2,7 @@ import AppKit
 import SwiftUI
 
 func photoStep(for key: Int) -> Int? {
-    switch key {
-    case NSLeftArrowFunctionKey, NSUpArrowFunctionKey: return -1
-    case NSRightArrowFunctionKey, NSDownArrowFunctionKey: return 1
-    default: return nil
-    }
+    PhotoShortcut.arrowSteps[key]
 }
 
 struct WindowKeyMonitor: NSViewRepresentable {
@@ -38,7 +34,7 @@ struct WindowKeyMonitor: NSViewRepresentable {
                 let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
                 if modifiers == .command,
                    [event.characters, event.charactersIgnoringModifiers].contains(where: {
-                       $0?.lowercased() == "c" || $0?.lowercased() == "с"
+                       $0?.lowercased() == String(PhotoShortcut.copyKey) || $0?.lowercased() == "с"
                    }), self.copy?() == true {
                     return nil
                 }
