@@ -63,10 +63,12 @@ private enum AppData {
     }
 
     static var journal: PhotoFileJournalStore { PhotoFileJournalStore(directory: directory) }
+    static var photoTags: PhotoTagsStore { PhotoTagsStore(directory: directory) }
 
     static func reset() throws {
         try progress.reset()
         try journal.reset()
+        try photoTags.reset()
         let keys = [favoritePathsKey, recentFolderPathsKey, overviewZoomKey, legacyTileWidthKey,
                     sidebarSearchEnabledKey, subfolderBrowsingEnabledKey, SidebarDisplayMode.storageKey,
                     ComparisonSettings.differenceEnabledKey, PhotoViewingBackground.enabledKey,
@@ -312,6 +314,7 @@ private struct ContentView: View {
     @State private var listSelection = PhotoListSelection()
     @State private var overviewColumnCount = 1
     @State private var favoritePaths = Set(UserDefaults.standard.stringArray(forKey: AppData.favoritePathsKey) ?? [])
+    @State private var tagCatalog: PhotoTags?
     @State private var recentFolders = PhotoRecentFolders(
         paths: UserDefaults.standard.stringArray(forKey: AppData.recentFolderPathsKey) ?? []
     )
@@ -385,9 +388,13 @@ private struct ContentView: View {
     }
     private func filteredFolderPhotos(_ entries: [Photo]) -> [Photo] {
         filter == .all ? entries : entries.filter { photo in
-            filter.includes(photo) ||
+            filter.includes(photo, tagIDs: tagIDsForFilter(on: photo)) ||
                 (filter == .unreviewed && photo.id == selection && photo.id == retainedUnreviewedSelection)
         }
+    }
+    private func tagIDsForFilter(on photo: Photo) -> Set<UUID> {
+        guard case .tag = filter else { return [] }
+        return tagCatalog?.ids(for: photo.url) ?? []
     }
     private var selectedPhotos: [Photo] { listSelection.photos(in: browsePhotos) }
     private var usesEventStacks: Bool { eventGrouping.isEnabled && !includesSubfolders }
@@ -483,6 +490,7 @@ private struct ContentView: View {
         .background(WindowFullScreen(isFullScreen: $isFullScreen, request: fullScreenRequest))
         .onAppear { currentShortcutMode = shortcutMode }
         .onChange(of: shortcutMode) { currentShortcutMode = $0 }
+        .task { loadPhotoTags() }
         .task(id: sortMetadataKeys) { await loadSortMetadata() }
         .onChange(of: sidebarSearchEnabled) { enabled in
             if !enabled { setSearchText("") }
@@ -585,6 +593,10 @@ private struct ContentView: View {
                                 onConfirm: confirm, onClose: { reviewSheet = nil })
             case .info(let photo):
                 PhotoInfo(photo: photo, onClose: { reviewSheet = nil })
+            case .photoTags:
+                if let tagCatalog {
+                    PhotoTagsSheet(catalog: tagCatalog, onSave: savePhotoTags, onClose: { reviewSheet = nil })
+                }
             case .removeMetadata(let targets):
                 PhotoMetadataRemovalSheet(photos: targets, onConfirm: removeMetadata,
                                           onCancel: { reviewSheet = nil })
@@ -694,6 +706,7 @@ private struct ContentView: View {
                     .truncationMode(.middle)
                     .help(photo.name)
                 photoTextCopyMenu(photo)
+                photoTagButton(for: photo)
                 Text("Камера: \(camera)")
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -784,6 +797,7 @@ private struct ContentView: View {
                         .disabled(safeMode || !topLevelPhotos.contains(where: HEICConversion.supports))
                         compressionAction(for: photos, scope: .folder)
                         exportAction(for: photos, scope: .folder)
+                        managePhotoTagsButton
                         Divider()
                         Button("Журнал файловых операций…", action: showJournal)
                         Divider()
@@ -934,7 +948,8 @@ private struct ContentView: View {
 
     private var filterControls: some View {
         let options: [PhotoFilter] = [.all, .unreviewed, .reviewed, .kept, .rated, .unrated, .ratingRange(ratingFilter)]
-        let availableOptions = safeMode ? options.filter { $0 != .kept } : options
+        let availableOptions = (safeMode ? options.filter { $0 != .kept } : options) +
+            (tagCatalog?.definitions.map { .tag($0.id) } ?? [])
         return VStack(alignment: .leading, spacing: 6) {
             Menu {
                 Picker("Фильтр", selection: Binding(get: { filter }, set: setFilter)) {
@@ -978,6 +993,8 @@ private struct ContentView: View {
         case .rated: return "С оценкой"
         case .unrated: return "Без оценки"
         case .ratingRange: return "Диапазон звёзд"
+        case .tag(let id):
+            return tagCatalog?.definitions.first { $0.id == id }.map { "Тег: \($0.name)" } ?? "Тег"
         }
     }
 
@@ -1119,6 +1136,7 @@ private struct ContentView: View {
                 exportAction(for: targets, scope: .selection)
                 compressionAction(for: targets, scope: .selection)
                 metadataRemovalAction(for: targets)
+                photoTagMenu(for: targets)
                 Divider()
                 Button("\(removalDestination.actionTitle)…", role: .destructive) { _ = reviewSelectedPhotos() }
                     .disabled(safeMode)
@@ -1280,6 +1298,7 @@ private struct ContentView: View {
             }
             Text(photo.name).lineLimit(1).truncationMode(.middle)
             Spacer(minLength: 4)
+            PhotoTagBadges(tags: tagCatalog?.tags(for: photo.url) ?? [])
             if let rating = photo.rating {
                 Text("\(rating) ★").foregroundStyle(.secondary)
                     .accessibilityLabel("Оценка: \(rating) из 5")
@@ -1424,6 +1443,7 @@ private struct ContentView: View {
                 Label(allFavorites ? "Убрать из избранного" : "Добавить в избранное",
                       systemImage: allFavorites ? "star.fill" : "star")
             }
+            photoTagMenu(for: targets)
             if single, previousInEvent(before: first) != nil {
                 Button("Начать новую стопку с этого снимка") {
                     if let previous = previousInEvent(before: first) {
@@ -1640,7 +1660,8 @@ private struct ContentView: View {
                     .padding(.horizontal, 8)
                     .padding(.top, 16)
                     .padding(.bottom, 8)
-                    PhotoGrid(photos: entries, selection: listSelection, tileWidth: tileWidth, columnCount: columnCount,
+                    PhotoGrid(photos: entries, selection: listSelection, tags: tagCatalog,
+                              tileWidth: tileWidth, columnCount: columnCount,
                               isVisible: isVisible, onOpen: openPreview) { id, modifiers in
                         guard !busy, !showsPreview, reviewSheet == nil, notice == nil else { return selection }
                         isPreviewOpen = false
@@ -1855,6 +1876,108 @@ private struct ContentView: View {
         UserDefaults.standard.set(paths.sorted(), forKey: AppData.favoritePathsKey)
     }
 
+    private func loadPhotoTags() {
+        guard tagCatalog == nil else { return }
+        do {
+            if let saved = try AppData.photoTags.load() {
+                tagCatalog = saved
+            } else {
+                var defaults = PhotoTags()
+                try defaults.updateDefinitions([
+                    PhotoTag(name: "На печать", color: .orange),
+                    PhotoTag(name: "Отправить", color: .blue),
+                    PhotoTag(name: "Обработать", color: .purple)
+                ])
+                tagCatalog = defaults
+            }
+        } catch {
+            notice = Notice(title: "Не удалось загрузить теги", message: error.localizedDescription)
+        }
+    }
+
+    private func savePhotoTags(_ updated: PhotoTags) throws {
+        guard updated != tagCatalog else { return }
+        try AppData.photoTags.save(updated)
+        tagCatalog = updated
+        if case .tag(let id) = filter, !updated.definitions.contains(where: { $0.id == id }) {
+            setFilter(.all)
+        }
+    }
+
+    private func changePhotoTags(_ change: (inout PhotoTags) -> Void) {
+        guard var updated = tagCatalog else { return }
+        change(&updated)
+        do {
+            try savePhotoTags(updated)
+        } catch {
+            Logger(subsystem: "local.photoselect.app", category: "PhotoTags")
+                .error("Failed to save photo tags: \(error.localizedDescription)")
+            notice = Notice(title: "Не удалось сохранить теги", message: error.localizedDescription)
+        }
+    }
+
+    private var managePhotoTagsButton: some View {
+        Button("Управлять тегами…") { reviewSheet = .photoTags }
+            .disabled(tagCatalog == nil || busy || refreshInProgress)
+    }
+
+    private func photoTagMenu(for targets: [Photo]) -> some View {
+        Menu("Теги") { photoTagActions(for: targets) }
+            .disabled(tagCatalog == nil || targets.isEmpty || busy || refreshInProgress)
+    }
+
+    private func photoTagButton(for photo: Photo) -> some View {
+        let tags = tagCatalog?.tags(for: photo.url) ?? []
+        return Menu {
+            photoTagActions(for: [photo])
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "tag")
+                PhotoTagBadges(tags: tags)
+            }
+        }
+        .accessibilityLabel("Теги")
+        .accessibilityValue(tags.map(\.name).joined(separator: ", "))
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help(tags.isEmpty ? "Теги снимка" : tags.map(\.name).joined(separator: ", "))
+        .disabled(tagCatalog == nil || busy || refreshInProgress)
+    }
+
+    @ViewBuilder private func photoTagActions(for targets: [Photo]) -> some View {
+        if let tagCatalog {
+            let urls = targets.map(\.url)
+            let assignments = urls.map(tagCatalog.ids(for:))
+            ForEach(tagCatalog.definitions) { tag in
+                let assigned = assignments.count { $0.contains(tag.id) }
+                if assigned > 0 && assigned < urls.count {
+                    Menu {
+                        Button("Назначить всем") { setPhotoTag(tag.id, on: urls, adding: true) }
+                        Button("Снять со всех") { setPhotoTag(tag.id, on: urls, adding: false) }
+                    } label: {
+                        Label(tag.name, systemImage: "minus")
+                    }
+                } else {
+                    Button {
+                        setPhotoTag(tag.id, on: urls, adding: assigned == 0)
+                    } label: {
+                        Label(tag.name, systemImage: assigned == 0 ? "tag" : "checkmark")
+                    }
+                }
+            }
+            if !tagCatalog.definitions.isEmpty { Divider() }
+        }
+        managePhotoTagsButton
+    }
+
+    private func setPhotoTag(_ id: UUID, on urls: [URL], adding: Bool) {
+        guard !busy, !refreshInProgress else { return }
+        let previousIndex = browseSelectionIndex
+        changePhotoTags { $0.assign(id, to: urls, adding: adding) }
+        if filter == .tag(id) { restoreBrowseSelection(at: previousIndex) }
+    }
+
     private func revealInFinder(_ photo: Photo) {
         guard NSWorkspace.shared.selectFile(photo.url.path, inFileViewerRootedAtPath: "") else {
             notice = Notice(title: "Не удалось показать фото в Finder",
@@ -1913,6 +2036,7 @@ private struct ContentView: View {
                 .help(photo.name)
                 .layoutPriority(-1)
             photoTextCopyMenu(photo)
+            photoTagButton(for: photo)
             if let date = metadata?.captureDate {
                 Divider().frame(height: 16)
                 Text(date).lineLimit(1).help("Дата съёмки: \(date)")
@@ -2287,6 +2411,7 @@ private struct ContentView: View {
                 photos = photos.map { result.renamed[$0.id] ?? $0 }
                     .sorted(by: PhotoFolder.namePrecedes)
                 remapFavoritesAndSelection(result.renamed.mapValues(\.id))
+                changePhotoTags { $0.remap(result.renamed.mapValues(\.id)) }
                 previewDetails = nil
                 previewRevision += 1
             }
@@ -2348,6 +2473,11 @@ private struct ContentView: View {
             guard !restored.isEmpty else { return }
 
             let previousIndex = browseSelectionIndex
+            changePhotoTags { catalog in
+                catalog.remap(Dictionary(uniqueKeysWithValues: restored.compactMap { move in
+                    move.destination.map { ($0, move.original) }
+                }))
+            }
             let renames = journal.operation == .rename ? restored : []
             let replacements = Dictionary(uniqueKeysWithValues: renames.compactMap { move in
                 move.destination.map { ($0, move.original) }
@@ -2440,6 +2570,7 @@ private struct ContentView: View {
                 photos.append(contentsOf: result.copies)
                 photos.sort(by: PhotoFolder.namePrecedes)
                 remapFavoritesAndSelection(result.replacements)
+                changePhotoTags { $0.remap(result.replacements) }
                 restoreBrowseSelection(at: previousIndex)
                 var summary = "Создано копий JPEG: \(result.copies.count)."
                 if !keepingOriginals { summary += " Оригиналов в Корзине: \(result.replacements.count)." }
@@ -2563,7 +2694,8 @@ private struct ContentView: View {
             }.value
             photos.append(contentsOf: result.copies)
             photos.sort(by: PhotoFolder.namePrecedes)
-            if keepingOriginal, sidebarSection == .folder, let copy = result.copies.first, filter.includes(copy) {
+            if keepingOriginal, sidebarSection == .folder, let copy = result.copies.first,
+               filter.includes(copy, tagIDs: tagIDsForFilter(on: copy)) {
                 listSelection.select(copy.id)
             }
             restoreBrowseSelection(at: previousIndex)
@@ -2661,6 +2793,7 @@ private struct ContentView: View {
                                    summary: PhotoStorageSummary(photos: plan.photos, including: moved),
                                    destination: destination, journalWarning: warning)
         let previousIndex = listSelection.ids.count <= 1 ? browseSelectionIndex : nil
+        var tagCopies: [(original: URL, copy: URL)] = []
         if plan.replacementFailures != nil {
             let replacements = plan.batches.compactMap { batch -> (original: URL, copy: URL)? in
                 guard let original = batch.photos.first, result.moved.contains(original.id),
@@ -2675,6 +2808,14 @@ private struct ContentView: View {
                 }
             }
             remapFavoritesAndSelection(Dictionary(uniqueKeysWithValues: replacements.map { ($0.original, $0.copy) }))
+            tagCopies = replacements
+        }
+        changePhotoTags { catalog in
+            for pair in tagCopies { catalog.copyAssignments(from: pair.original, to: pair.copy) }
+            let destinations = Dictionary(uniqueKeysWithValues: moves.compactMap { move in
+                move.destination.map { (move.original, $0) }
+            })
+            catalog.remap(destinations, removing: moved.subtracting(destinations.keys))
         }
         photos.removeAll { result.moved.contains($0.id) }
         saveFavorites(favoritePaths.subtracting(result.moved.map(\.path)))
@@ -2695,6 +2836,7 @@ private enum ReviewSheet: Identifiable {
     case seriesQuality(PhotoSeriesQuality)
     case integrity(IntegrityResult)
     case info(Photo)
+    case photoTags
     case removeMetadata([Photo])
     case export([Photo], scope: PhotoExportSheet.Scope)
     case rename(PhotoRenameFolder)
@@ -2711,6 +2853,7 @@ private enum ReviewSheet: Identifiable {
         case .similarSearch: return "similarSearch"
         case .integrity: return "integrity"
         case .info: return "info"
+        case .photoTags: return "photoTags"
         case .removeMetadata: return "removeMetadata"
         case .export: return "export"
         case .rename: return "rename"

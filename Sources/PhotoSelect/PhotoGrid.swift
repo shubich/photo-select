@@ -20,6 +20,7 @@ enum PhotoGridLayout {
 struct PhotoGrid<Actions: View>: View {
     let photos: [Photo]
     let selection: PhotoListSelection
+    let tags: PhotoTags?
     let tileWidth: CGFloat
     let columnCount: Int
     let isVisible: Bool
@@ -94,6 +95,8 @@ struct PhotoGrid<Actions: View>: View {
         let shape = RoundedRectangle(cornerRadius: 6)
         let status = photo.keep ? "Оставить" : photo.isReviewed ? "Просмотрено" : "Не просмотрено"
         let rating = photo.rating.map { "Оценка: \($0) из 5" } ?? "Без оценки"
+        let photoTags = tags?.tags(for: photo.url) ?? []
+        let tagNames = photoTags.map(\.name).joined(separator: ", ")
         return Button {
             scrollRequest = nil
             let event = NSApp.currentEvent
@@ -117,6 +120,11 @@ struct PhotoGrid<Actions: View>: View {
                             .foregroundStyle(photo.keep ? Color.accentColor : .gray)
                             .frame(width: 18, height: 18)
                         Spacer(minLength: 0)
+                        if !photoTags.isEmpty {
+                            PhotoTagBadges(tags: photoTags)
+                                .modifier(PhotoGridBadge())
+                                .accessibilityHidden(true)
+                        }
                         if let stars = photo.rating {
                             Text("\(stars) ★").monospacedDigit().modifier(PhotoGridBadge())
                         }
@@ -131,9 +139,9 @@ struct PhotoGrid<Actions: View>: View {
         }
         .buttonStyle(.plain)
         .contextMenu { actions(photo) }
-        .help(photo.name)
+        .help(photoTags.isEmpty ? photo.name : "\(photo.name)\nТеги: \(tagNames)")
         .accessibilityLabel(photo.name)
-        .accessibilityValue("\(status), \(rating)")
+        .accessibilityValue(photoTags.isEmpty ? "\(status), \(rating)" : "\(status), \(rating). Теги: \(tagNames)")
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

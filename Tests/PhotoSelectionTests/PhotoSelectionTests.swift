@@ -7,6 +7,72 @@ import XCTest
 @testable import PhotoSelection
 
 final class PhotoSelectionTests: XCTestCase {
+    func testPhotoTagsPersistAndFilterIndependentlyOfRatingAndReview() throws {
+        try withFolder { folder in
+            var first = try Photo(url: makeFile("Кадр 1.jpg", in: folder))
+            let second = try Photo(url: makeFile("Кадр 2.jpg", in: folder))
+            first.rating = 5
+            first.keep = true
+            let store = PhotoTagsStore(directory: folder)
+            let print = PhotoTag(name: "  На печать ", color: .orange)
+            let send = PhotoTag(name: "Отправить", color: .blue)
+            var tags = PhotoTags()
+            try tags.updateDefinitions([print, send])
+            tags.assign(print.id, to: [first.url, second.url], adding: true)
+            tags.assign(print.id, to: [first.url], adding: false)
+            tags.assign(send.id, to: [first.url, second.url], adding: true)
+            try store.save(tags)
+
+            let loaded = try XCTUnwrap(store.load())
+            XCTAssertEqual(loaded.definitions.map(\.name), ["На печать", "Отправить"])
+            XCTAssertEqual(loaded.tags(for: second.url).map(\.id), [print.id, send.id])
+            XCTAssertFalse(PhotoFilter.tag(print.id).includes(first, tagIDs: loaded.ids(for: first.url)))
+            XCTAssertTrue(PhotoFilter.tag(print.id).includes(second, tagIDs: loaded.ids(for: second.url)))
+            XCTAssertTrue(PhotoFilter.rated.includes(first, tagIDs: loaded.ids(for: first.url)))
+            XCTAssertTrue(PhotoFilter.kept.includes(first, tagIDs: loaded.ids(for: first.url)))
+            try store.reset()
+            XCTAssertNil(try store.load())
+        }
+    }
+
+    func testEditingPhotoTagsKeepsAssignmentsAndDeletingClearsOnlyThatTag() throws {
+        let photo = URL(fileURLWithPath: "/photos/frame.jpg")
+        var first = PhotoTag(name: "На печать", color: .orange)
+        let second = PhotoTag(name: "Отправить", color: .blue)
+        var tags = PhotoTags()
+        try tags.updateDefinitions([first, second])
+        for tag in [first, second] { tags.assign(tag.id, to: [photo], adding: true) }
+
+        XCTAssertThrowsError(try tags.updateDefinitions([first, PhotoTag(name: " НА ПЕЧАТЬ ", color: .green)]))
+        XCTAssertThrowsError(try tags.updateDefinitions([PhotoTag(name: " ", color: .green)]))
+        XCTAssertEqual(tags.tags(for: photo), [first, second])
+        first.name = "Печать"
+        first.color = .green
+        try tags.updateDefinitions([first])
+        XCTAssertEqual(tags.tags(for: photo), [first])
+        XCTAssertEqual(tags.ids(for: photo), [first.id])
+    }
+
+    func testPhotoTagRemappingPreservesTagsThroughSwapAndRestore() throws {
+        let first = URL(fileURLWithPath: "/photos/a.jpg")
+        let second = URL(fileURLWithPath: "/photos/b.jpg")
+        let moved = URL(fileURLWithPath: "/archive/b.jpg")
+        let tag = PhotoTag(name: "Печать", color: .orange)
+        var tags = PhotoTags()
+        try tags.updateDefinitions([tag])
+        tags.assign(tag.id, to: [first], adding: true)
+        tags.remap([first: second, second: first])
+        XCTAssertTrue(tags.ids(for: first).isEmpty)
+        XCTAssertEqual(tags.ids(for: second), [tag.id])
+        tags.copyAssignments(from: second, to: first)
+        tags.remap([second: moved])
+        XCTAssertTrue(tags.ids(for: second).isEmpty)
+        XCTAssertEqual(tags.ids(for: first), [tag.id])
+        tags.remap([moved: second])
+        XCTAssertEqual(tags.ids(for: second), [tag.id])
+        XCTAssertTrue(tags.ids(for: moved).isEmpty)
+    }
+
     func testSeriesQualityPrefersSharpWellExposedFrameOverBlurAndClipping() throws {
         try withFolder { folder in
             let sharp = try makeQualityImage("sharp.png", in: folder, transition: 0, exposure: 0)
