@@ -2,7 +2,17 @@ namespace PhotoSelect.Core;
 
 public static class OriginalExport
 {
-    public static string Copy(PhotoFile photo, string destination)
+    public static string Copy(PhotoFile photo, string destination) =>
+        Write(photo, destination, output =>
+        {
+            using var source = File.OpenRead(photo.Path);
+            source.CopyTo(output);
+        }, smallerOnly: false)!;
+
+    public static string? CopyIfSmaller(PhotoFile photo, string destination, Action<Stream> encode) =>
+        Write(photo, destination, encode, smallerOnly: true);
+
+    private static string? Write(PhotoFile photo, string destination, Action<Stream> write, bool smallerOnly)
     {
         if (!PhotoFolder.IsUnchanged(photo))
             throw new IOException("Снимок изменился или исчез после открытия папки.");
@@ -12,12 +22,19 @@ public static class OriginalExport
         var committed = false;
         try
         {
+            long size;
             using (pending)
-            using (var source = File.OpenRead(photo.Path))
-                source.CopyTo(pending);
+            {
+                write(pending);
+                size = pending.Length;
+            }
 
             if (!PhotoFolder.IsUnchanged(photo))
                 throw new IOException("Снимок изменился во время копирования.");
+            if (size == 0 && (smallerOnly || photo.Stamp.Length > 0))
+                throw new IOException("Не удалось создать непустую копию снимка.");
+            if (smallerOnly && size >= photo.Stamp.Length)
+                return null;
 
             var stem = Path.GetFileNameWithoutExtension(photo.Name);
             var extension = Path.GetExtension(photo.Name);

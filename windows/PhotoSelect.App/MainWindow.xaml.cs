@@ -165,7 +165,7 @@ public partial class MainWindow : Window
         selectedRow = row;
         ReviewControls.IsEnabled = ToggleViewButton.IsEnabled = FullScreenButton.IsEnabled = row is not null;
         CompareButton.IsEnabled = row is not null && rows.Length >= 2;
-        ExportCurrent.IsEnabled = row is not null;
+        ExportCurrent.IsEnabled = CompressCurrent.IsEnabled = row is not null;
         SlideshowCurrent.IsEnabled = row is not null;
         SlideshowSelected.IsEnabled = row is not null;
         PhotoTitle.Text = row?.File.Name ?? "";
@@ -406,10 +406,12 @@ public partial class MainWindow : Window
     {
         if (sender is not MenuItem item || folder is not { } source)
             return;
+        var compress = int.TryParse(item.Tag as string, NumberStyles.None, CultureInfo.InvariantCulture, out var quality);
         PhotoFile[] photos = item.Tag switch
         {
             "current" => ReviewRows().Select(row => row.File).ToArray(),
             "kept" => allRows.Where(row => row.Mark.Keep).Select(row => row.File).ToArray(),
+            _ when compress => ReviewRows().Select(row => row.File).ToArray(),
             _ => allRows.Select(row => row.File).ToArray()
         };
         if (photos.Length == 0)
@@ -418,7 +420,19 @@ public partial class MainWindow : Window
             return;
         }
 
-        var dialog = new OpenFolderDialog { Title = $"Куда сохранить копии? Снимков: {photos.Length}" };
+        var skippedFormats = compress ? photos.Count(photo => !JpegCompression.Supports(photo)) : 0;
+        if (skippedFormats > 0)
+            photos = photos.Where(JpegCompression.Supports).ToArray();
+        if (photos.Length == 0)
+        {
+            Status.Text = "В выделении нет JPEG для сжатия.";
+            return;
+        }
+        var dialog = new OpenFolderDialog
+        {
+            Title = compress ? $"Куда сохранить сжатые JPEG? Снимков: {photos.Length}" :
+                $"Куда сохранить копии? Снимков: {photos.Length}"
+        };
         if (dialog.ShowDialog(this) != true)
             return;
         var target = dialog.FolderName;
@@ -430,24 +444,32 @@ public partial class MainWindow : Window
         }
 
         SetBusy(true);
-        Status.Text = $"Копируем снимки: {photos.Length}…";
+        Status.Text = compress ? $"Сжимаем JPEG: {photos.Length}…" : $"Копируем снимки: {photos.Length}…";
         try
         {
-            var errors = await Task.Run(() =>
+            var (errors, notSmaller) = await Task.Run(() =>
             {
                 var failures = new List<string>();
+                var skipped = 0;
                 foreach (var photo in photos)
                     try
                     {
-                        OriginalExport.Copy(photo, target);
+                        if (!compress)
+                            OriginalExport.Copy(photo, target);
+                        else if (JpegCompression.Copy(photo, target, quality) is null)
+                            skipped++;
                     }
-                    catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                    catch (Exception error) when (PreviewImage.IsReadError(error))
                     {
                         failures.Add($"{photo.Name}: {error.Message}");
                     }
-                return failures;
+                return (failures, skipped);
             });
-            Status.Text = $"Скопировано: {photos.Length - errors.Count} из {photos.Length}";
+            Status.Text = $"Копий: {photos.Length - errors.Count - notSmaller} из {photos.Length}";
+            if (notSmaller > 0)
+                Status.Text += $" · Не стали меньше: {notSmaller}";
+            if (skippedFormats > 0)
+                Status.Text += $" · Пропущено не-JPEG: {skippedFormats}";
             if (errors.Count > 0)
                 ShowFileErrors(errors, "Не удалось завершить экспорт");
         }

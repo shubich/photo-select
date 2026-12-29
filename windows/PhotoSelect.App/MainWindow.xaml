@@ -17,6 +17,11 @@
             <Menu x:Name="ExportMenu" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="0,0,6,0" IsEnabled="False">
                 <MenuItem Header="Экспорт">
                     <MenuItem x:Name="ExportCurrent" Header="Выбранные снимки…" Click="Export" Tag="current" />
+                    <MenuItem x:Name="CompressCurrent" Header="Сжать выбранные JPEG">
+                        <MenuItem Header="Качество 90…" Click="Export" Tag="90" />
+                        <MenuItem Header="Качество 82…" Click="Export" Tag="82" />
+                        <MenuItem Header="Качество 65…" Click="Export" Tag="65" />
+                    </MenuItem>
                     <MenuItem Header="Снимки с отметкой «Оставить»…" Click="Export" Tag="kept" />
                     <MenuItem Header="Всю папку…" Click="Export" />
                 </MenuItem>

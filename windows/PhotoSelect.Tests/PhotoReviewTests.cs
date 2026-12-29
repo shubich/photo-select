@@ -149,6 +149,24 @@ public sealed class PhotoReviewTests : IDisposable
     }
 
     [Fact]
+    public void CompressedExportPublishesOnlyNonemptySmallerCopies()
+    {
+        var folder = fixture.CreateSubdirectory("photos");
+        var output = fixture.CreateSubdirectory("export");
+        Write(folder, "frame.jpg");
+        var photo = Assert.Single(PhotoFolder.Read(folder.FullName));
+
+        Assert.Null(OriginalExport.CopyIfSmaller(photo, output.FullName, stream => stream.Write(new byte[7])));
+        Assert.Throws<IOException>(() => OriginalExport.CopyIfSmaller(photo, output.FullName, _ => { }));
+        Assert.Empty(output.GetFiles());
+        var result = OriginalExport.CopyIfSmaller(photo, output.FullName, stream => stream.WriteByte(42));
+
+        Assert.NotNull(result);
+        Assert.Equal(new byte[] { 42 }, File.ReadAllBytes(result));
+        Assert.Equal("fixture", File.ReadAllText(photo.Path));
+    }
+
+    [Fact]
     public async Task DuplicateSearchMatchesContentsAndPrefersKeptPhotos()
     {
         var folder = fixture.CreateSubdirectory("photos");
