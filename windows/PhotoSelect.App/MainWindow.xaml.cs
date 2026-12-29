@@ -338,7 +338,7 @@ public partial class MainWindow : Window
         MessageBox.Show(this, details, title, MessageBoxButton.OK, MessageBoxImage.Warning);
     }
 
-    private async void FindDuplicates(object sender, RoutedEventArgs e)
+    private void OpenSearch(object sender, RoutedEventArgs e)
     {
         if (duplicateSearch is not null)
         {
@@ -346,29 +346,41 @@ public partial class MainWindow : Window
             FindButton.IsEnabled = false;
             return;
         }
+        FindButton.ContextMenu.PlacementTarget = FindButton;
+        FindButton.ContextMenu.IsOpen = true;
+    }
 
+    private async void FindMatches(object sender, RoutedEventArgs e)
+    {
+        if (duplicateSearch is not null || !FindButton.IsEnabled)
+            return;
+
+        var similar = sender is MenuItem { Tag: "similar" };
+        var title = similar ? "Похожие кадры" : "Точные дубликаты";
         using var request = new CancellationTokenSource();
         duplicateSearch = request;
         SetBusy(true);
         FindButton.Content = "Отменить поиск";
         FindButton.IsEnabled = true;
-        Status.Text = "Ищем точные дубликаты…";
+        Status.Text = $"Поиск: {title.ToLower(CultureInfo.CurrentCulture)}…";
         try
         {
             var photos = allRows.Select(row => (row.File, row.Mark)).ToArray();
-            var result = await Task.Run(() => ExactDuplicates.FindAsync(photos, request.Token), request.Token);
+            var result = similar
+                ? await Task.Run(() => VisualPhotoSearch.Find(photos, request.Token), request.Token)
+                : await Task.Run(() => ExactDuplicates.FindAsync(photos, request.Token), request.Token);
             request.Token.ThrowIfCancellationRequested();
             FindButton.IsEnabled = false;
             Status.Text = result.Groups.Length == 0
-                ? "Точных дубликатов не найдено."
-                : $"Групп точных дубликатов: {result.Groups.Length}";
+                ? $"{title}: ничего не найдено."
+                : $"{title}: групп — {result.Groups.Length}";
             if (result.Errors.Length > 0)
             {
                 Status.Text += $" · Пропущено: {result.Errors.Length}";
                 ShowFileErrors(result.Errors, "Некоторые файлы не удалось проверить");
             }
             if (result.Groups.Length > 0)
-                new DuplicatesWindow(result.Groups) { Owner = this }.ShowDialog();
+                new DuplicatesWindow(result.Groups, title, similar) { Owner = this }.ShowDialog();
         }
         catch (OperationCanceledException) when (request.IsCancellationRequested)
         {
@@ -377,7 +389,7 @@ public partial class MainWindow : Window
         finally
         {
             duplicateSearch = null;
-            FindButton.Content = "Дубликаты…";
+            FindButton.Content = "Поиск…";
             SetBusy(false);
         }
     }

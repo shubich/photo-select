@@ -2,11 +2,11 @@ using System.Security.Cryptography;
 
 namespace PhotoSelect.Core;
 
-public sealed record DuplicateSearchResult(PhotoFile[][] Groups, string[] Errors);
+public sealed record PhotoMatchResult(PhotoFile[][] Groups, string[] Errors);
 
 public static class ExactDuplicates
 {
-    public static async Task<DuplicateSearchResult> FindAsync(
+    public static async Task<PhotoMatchResult> FindAsync(
         IEnumerable<(PhotoFile File, PhotoMark Mark)> photos, CancellationToken cancellation = default)
     {
         var groups = new List<PhotoFile[]>();
@@ -41,6 +41,6 @@ public static class ExactDuplicates
                     .ThenByDescending(photo => photo.Mark.Rating).Select(photo => photo.File).ToArray()));
         }
         cancellation.ThrowIfCancellationRequested();
-        return new DuplicateSearchResult(groups.ToArray(), errors.ToArray());
+        return new PhotoMatchResult(groups.ToArray(), errors.ToArray());
     }
 }

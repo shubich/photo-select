@@ -21,7 +21,14 @@
                     <MenuItem Header="Всю папку…" Click="Export" />
                 </MenuItem>
             </Menu>
-            <Button x:Name="FindButton" DockPanel.Dock="Right" Click="FindDuplicates" IsEnabled="False">Дубликаты…</Button>
+            <Button x:Name="FindButton" DockPanel.Dock="Right" Click="OpenSearch" IsEnabled="False" Content="Поиск…">
+                <Button.ContextMenu>
+                    <ContextMenu Placement="Bottom">
+                        <MenuItem Header="Точные дубликаты…" Click="FindMatches" />
+                        <MenuItem Header="Похожие кадры…" Tag="similar" Click="FindMatches" />
+                    </ContextMenu>
+                </Button.ContextMenu>
+            </Button>
             <TextBlock x:Name="FolderPath" Text="Выберите папку с фотографиями"
                        VerticalAlignment="Center" Margin="6,0,0,0" TextTrimming="CharacterEllipsis"
                        ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />

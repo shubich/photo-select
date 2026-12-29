@@ -8,10 +8,13 @@ public partial class DuplicatesWindow : Window
 {
     private readonly PhotoFile[][] groups;
 
-    internal DuplicatesWindow(PhotoFile[][] groups)
+    internal DuplicatesWindow(PhotoFile[][] groups, string title, bool similar)
     {
         this.groups = groups;
         InitializeComponent();
+        Title = title;
+        if (similar)
+            Explanation.Text = "Проверьте кадры в сравнении: визуальное совпадение приблизительное. " + Explanation.Text;
         Groups.ItemsSource = groups.Select((group, index) => $"Группа {index + 1} · {group.Length}").ToArray();
         Groups.SelectedIndex = 0;
     }
