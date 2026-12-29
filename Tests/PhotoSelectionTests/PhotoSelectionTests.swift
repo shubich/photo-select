@@ -7,6 +7,122 @@ import XCTest
 @testable import PhotoSelection
 
 final class PhotoSelectionTests: XCTestCase {
+    func testLicensePlateOCRRecognizesSupportedFormatsAndRejectsUnrelatedText() {
+        for text in ["А123КХ 77", "М456ОР, 799.", "BY 1234 АВ-7", "BYЕ567 СТ–2", "E891 KM 1"] {
+            XCTAssertTrue(PhotoRedaction.isLicensePlateText(text), text)
+        }
+        for text in ["DONGFENG", "375 (44) 591 00 00", "ABC-1234", "1234 AB-9", "E123 AB", "A123BC 1234"] {
+            XCTAssertFalse(PhotoRedaction.isLicensePlateText(text), text)
+        }
+    }
+
+    func testRedactionBlursOnlyMarkedPixelsAndCoverWinsInOverlap() throws {
+        let colorSpace = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let bitmap = try XCTUnwrap(CGContext(data: nil, width: 100, height: 80, bitsPerComponent: 8, bytesPerRow: 0,
+                                            space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        bitmap.setFillColor(gray: 1, alpha: 1)
+        bitmap.fill(CGRect(x: 0, y: 0, width: 100, height: 80))
+        bitmap.setFillColor(gray: 0, alpha: 1)
+        bitmap.fill(CGRect(x: 50, y: 0, width: 50, height: 80))
+        let input = try XCTUnwrap(bitmap.makeImage())
+        let output = try PhotoRedaction.render(input, regions: [
+            .init(rect: CGRect(x: 0.4, y: 0, width: 0.2, height: 0.5)),
+            .init(rect: CGRect(x: 0.1, y: 0, width: 0.34, height: 0.5), effect: .cover),
+            .init(rect: CGRect(x: 0.58, y: 0.75, width: 0.12, height: 0.25), effect: .blur)
+        ])
+        XCTAssertEqual(try differencePixel(output, x: 42, row: 20), [0, 0, 0])
+        XCTAssertEqual(try differencePixel(output, x: 20, row: 60), [255, 255, 255])
+        let blurred = try differencePixel(output, x: 49, row: 20)
+        XCTAssertTrue(blurred.allSatisfy { $0 > 0 && $0 < 255 })
+        XCTAssertEqual(try differencePixel(output, x: 49, row: 60), [255, 255, 255])
+    }
+
+    func testRedactionSavesOrientedCopyWithoutOverwritingOrCopyingPrivateMetadata() throws {
+        try withFolder { folder in
+            let original = try makePhotoWithMetadata(in: folder)
+            let bytes = try Data(contentsOf: original)
+            let collision = try makeFile("photo_redacted.jpg", in: folder)
+            let collisionBytes = try Data(contentsOf: collision)
+            var before = try PhotoFolder.load(folder)
+            let index = try XCTUnwrap(before.firstIndex { $0.name == original.lastPathComponent })
+            before[index].keep = true
+            let photo = before[index]
+            let areas: [PhotoRedaction.Region] = [
+                .init(rect: CGRect(x: 0, y: 0, width: 0.5, height: 0.5), effect: .cover)
+            ]
+            let copy = try PhotoRedaction.saveCopy(of: photo, regions: areas, in: folder)
+            XCTAssertEqual(copy.lastPathComponent, "photo_redacted_2.jpg")
+            XCTAssertEqual(try Data(contentsOf: collision), collisionBytes)
+            XCTAssertEqual(try Data(contentsOf: original), bytes)
+            let source = try XCTUnwrap(CGImageSourceCreateWithURL(copy as CFURL, nil))
+            XCTAssertEqual(CGImageSourceGetType(source) as String?, UTType.jpeg.identifier)
+            let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+            XCTAssertEqual(image.width, 160)
+            XCTAssertEqual(image.height, 240)
+            let properties = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
+            XCTAssertNil(properties[kCGImagePropertyGPSDictionary])
+            let exif = properties[kCGImagePropertyExifDictionary] as? [CFString: Any]
+            let tiff = properties[kCGImagePropertyTIFFDictionary] as? [CFString: Any]
+            XCTAssertNil(exif?[kCGImagePropertyExifDateTimeOriginal])
+            XCTAssertNil(tiff?[kCGImagePropertyTIFFMake])
+            XCTAssertNil(tiff?[kCGImagePropertyTIFFModel])
+            XCTAssertNil(properties[kCGImagePropertyIPTCDictionary])
+            if let metadata = CGImageSourceCopyMetadataAtIndex(source, 0, nil) {
+                XCTAssertNil(CGImageMetadataCopyTagWithPath(metadata, nil, "xmp:CreatorTool" as CFString))
+            }
+            let updated = try XCTUnwrap(PhotoFolder.updates(from: PhotoFolder.load(folder), preserving: before))
+            XCTAssertEqual(updated.first(where: { $0.name == original.lastPathComponent })?.keep, true)
+            XCTAssertEqual(updated.first(where: { $0.name == copy.lastPathComponent })?.keep, false)
+            let png = try PhotoRedaction.saveCopy(of: photo, regions: areas, in: folder, format: .png)
+            let pngSource = try XCTUnwrap(CGImageSourceCreateWithURL(png as CFURL, nil))
+            XCTAssertEqual(CGImageSourceGetType(pngSource) as String?, UTType.png.identifier)
+            XCTAssertLessThan(try Data(contentsOf: copy).count, try Data(contentsOf: png).count)
+            XCTAssertThrowsError(try PhotoRedaction.saveCopy(of: photo, regions: [], in: folder))
+            try Data([0]).write(to: original)
+            XCTAssertThrowsError(try PhotoRedaction.saveCopy(of: photo, regions: areas, in: folder))
+            XCTAssertEqual(Set(try FileManager.default.contentsOfDirectory(atPath: folder.path)),
+                           [original.lastPathComponent, collision.lastPathComponent, copy.lastPathComponent,
+                            png.lastPathComponent])
+        }
+    }
+
+    func testRedactionRotationFollowsThePointerAcrossTheAngleWrapAndRespectsLimits() {
+        let beforeWrap = CGVector(dx: -1, dy: 0.02)
+        let afterWrap = CGVector(dx: -1, dy: -0.02)
+        var region = PhotoRedaction.Region(rect: CGRect(x: 0, y: 0, width: 1, height: 1), angle: -1)
+        region.rotate(from: beforeWrap, to: afterWrap)
+        XCTAssertEqual(region.angle, 1.29, accuracy: 0.01)
+        region.rotate(from: afterWrap, to: beforeWrap)
+        XCTAssertEqual(region.angle, -1, accuracy: 0.01)
+        region.rotate(from: CGVector(dx: 1, dy: 0), to: CGVector(dx: -1, dy: 1))
+        XCTAssertEqual(region.angle, 90)
+        region.rotate(from: beforeWrap, to: afterWrap)
+        region.rotate(from: afterWrap, to: beforeWrap)
+        XCTAssertEqual(region.angle, 87.71, accuracy: 0.01)
+    }
+
+    func testRotatedRedactionUsesTheVisibleAngleAndDoesNotLeaveHolesInOverlap() throws {
+        let colorSpace = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let bitmap = try XCTUnwrap(CGContext(data: nil, width: 100, height: 80, bitsPerComponent: 8, bytesPerRow: 0,
+                                            space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        bitmap.setFillColor(gray: 0, alpha: 1)
+        bitmap.fill(CGRect(x: 0, y: 0, width: 100, height: 80))
+        bitmap.setFillColor(gray: 1, alpha: 1)
+        bitmap.fill(CGRect(x: 0, y: 0, width: 70, height: 80))
+
+        let image = try XCTUnwrap(bitmap.makeImage())
+        let output = try PhotoRedaction.render(image, regions: [
+            .init(rect: CGRect(x: 0.15, y: 0.4375, width: 0.5, height: 0.125), effect: .cover, angle: 45),
+            .init(rect: CGRect(x: 0.35, y: 0.44, width: 0.1, height: 0.12), effect: .cover),
+            .init(rect: CGRect(x: 0.45, y: 0.4375, width: 0.5, height: 0.125), angle: 45)
+        ])
+        XCTAssertEqual(try differencePixel(output, x: 53, row: 53), [0, 0, 0])
+        XCTAssertEqual(try differencePixel(output, x: 53, row: 27), [255, 255, 255])
+        XCTAssertEqual(try differencePixel(output, x: 40, row: 40), [0, 0, 0])
+        XCTAssertTrue(try differencePixel(output, x: 69, row: 40).allSatisfy { $0 > 0 && $0 < 255 })
+        XCTAssertEqual(try differencePixel(output, x: 69, row: 24), [255, 255, 255])
+    }
+
     func testSlideshowStartsAtCurrentFrameAndAdvancesOnlyWhenReady() throws {
         try withFolder { folder in
             var first = try Photo(url: makeFile("first.jpg", in: folder))

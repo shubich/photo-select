@@ -200,14 +200,12 @@ private final class PhotoZoomScrollView: NSScrollView {
     }
 
     override func scrollWheel(with event: NSEvent) {
-        let delta = event.scrollingDeltaY
-        guard !event.hasPreciseScrollingDeltas, delta != 0 else {
+        guard let factor = PhotoZoomMonitor.mouseWheelFactor(for: event) else {
             super.scrollWheel(with: event)
             return
         }
-        let step = min(max(delta, -3), 3)
         let point = contentView.convert(event.locationInWindow, from: nil)
-        setMagnification(magnification * pow(1.12, step), centeredAt: point)
+        setMagnification(magnification * factor, centeredAt: point)
     }
 
     @objc private func dragPhoto(_ gesture: NSPanGestureRecognizer) {

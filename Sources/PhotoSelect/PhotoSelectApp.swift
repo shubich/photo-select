@@ -721,6 +721,10 @@ private struct ContentView: View {
             case .removeMetadata(let targets):
                 PhotoMetadataRemovalSheet(photos: targets, onConfirm: removeMetadata,
                                           onCancel: { reviewSheet = nil })
+            case .redaction(let photo):
+                PhotoRedactionSheet(photo: photo, fileWriteInProgress: $fileWriteInProgress,
+                                    onSaved: refreshAfterRedaction,
+                                    onClose: { reviewSheet = nil })
             case .export(let targets, let scope):
                 PhotoExportSheet(count: targets.count, scope: scope, includesSubfolders: includesSubfolders,
                                  onContinue: { exportPhotos(targets, options: $0) },
@@ -759,7 +763,7 @@ private struct ContentView: View {
                 if filter == .kept { setFilter(.all) }
                 switch reviewSheet {
                 case .cleanup, .matches, .similarSearch, .seriesQuality, .integrity, .rename, .convert, .resize, .compress,
-                     .resizeComparison, .removeMetadata, .export:
+                     .resizeComparison, .removeMetadata, .redaction, .export:
                     reviewSheet = nil
                 default: break
                 }
@@ -1634,6 +1638,14 @@ private struct ContentView: View {
                 let canConvert = targets.contains(where: HEICConversion.supports) &&
                     targets.allSatisfy { $0.url.deletingLastPathComponent() == first.url.deletingLastPathComponent() }
                 Divider()
+                if single {
+                    Button {
+                        reviewSheet = .redaction(first)
+                    } label: {
+                        Label("Скрыть детали…", systemImage: "eye.slash")
+                    }
+                    .disabled(!canUseCullingCommands)
+                }
                 metadataRemovalAction(for: targets)
                 if canResize {
                     Button {
@@ -1926,7 +1938,7 @@ private struct ContentView: View {
                     .onChange(of: columnCount) { overviewColumnCount = $0 }
                     .background {
                         if isVisible {
-                            PhotoOverviewZoomMonitor { factor in
+                            PhotoZoomMonitor { factor in
                                 let width = minimum + photoOverviewZoom * zoomSpan
                                 photoOverviewZoom = min(max((width * factor - minimum) / zoomSpan, 0), 1)
                             }
@@ -2515,8 +2527,23 @@ private struct ContentView: View {
         reconcileSearchSelection()
     }
 
-    @MainActor private func refreshFolder(_ url: URL) async {
-        guard !Task.isCancelled, !busy, !refreshInProgress, reviewSheet == nil, notice == nil, folder == url else { return }
+    @MainActor private func refreshAfterRedaction(_ copy: URL) async -> String? {
+        guard let folder,
+              let relativePath = PhotoFolder.relativePath(of: copy.resolvingSymlinksInPath(),
+                                                         in: folder.resolvingSymlinksInPath()),
+              includesSubfolders || relativePath == copy.lastPathComponent else { return nil }
+        return await refreshFolder(folder, afterRedaction: true)
+    }
+
+    @discardableResult @MainActor
+    private func refreshFolder(_ url: URL, afterRedaction: Bool = false) async -> String? {
+        func sheetAllowsRefresh() -> Bool {
+            if afterRedaction, case .redaction? = reviewSheet { return true }
+            return !afterRedaction && reviewSheet == nil
+        }
+        guard !Task.isCancelled, !busy, !refreshInProgress, sheetAllowsRefresh(), notice == nil, folder == url else {
+            return nil
+        }
         refreshInProgress = true
         defer { refreshInProgress = false }
         let snapshot = photos
@@ -2528,14 +2555,14 @@ private struct ContentView: View {
             let result = await Task.detached(priority: .userInitiated) {
                 try PhotoFolder.listing(url, includingSubfolders: includesSubfolders)
             }.result
-            try await clock.sleep(until: indicatorDeadline)
+            if !afterRedaction { try await clock.sleep(until: indicatorDeadline) }
             let listing = try result.get()
-            guard !Task.isCancelled, folder == url, !busy, reviewSheet == nil, notice == nil else { return }
+            guard !Task.isCancelled, folder == url, !busy, sheetAllowsRefresh(), notice == nil else { return nil }
             // A file operation may finish while the read is in flight; don't apply an older listing.
-            guard PhotoFolder.hasSameFiles(photos, as: snapshot) else { return }
+            guard PhotoFolder.hasSameFiles(photos, as: snapshot) else { return nil }
             hasSubfolders = listing.hasSubfolders
             defer { if !hasSubfolders { disableSubfolderBrowsing() } }
-            guard let updated = PhotoFolder.updates(from: listing.photos, preserving: photos) else { return }
+            guard let updated = PhotoFolder.updates(from: listing.photos, preserving: photos) else { return nil }
 
             let previousIndex = browseSelectionIndex
             let selectedPhoto = selectedIndex.map { photos[$0] }
@@ -2551,7 +2578,8 @@ private struct ContentView: View {
                 previewRevision += 1
             }
         } catch {
-            guard !Task.isCancelled, folder == url else { return }
+            guard !Task.isCancelled, folder == url else { return nil }
+            if afterRedaction { return error.localizedDescription }
             if reviewSheet == nil, notice == nil {
                 notice = Notice(title: "Не удалось обновить папку", message: error.localizedDescription)
             } else {
@@ -2559,6 +2587,7 @@ private struct ContentView: View {
                     .error("Could not refresh the folder: \(error.localizedDescription, privacy: .private)")
             }
         }
+        return nil
     }
 
     private func review() {
@@ -3095,6 +3124,7 @@ private enum ReviewSheet: Identifiable {
     case slideshowSetup
     case photoTags
     case removeMetadata([Photo])
+    case redaction(Photo)
     case export([Photo], scope: PhotoExportSheet.Scope)
     case rename(PhotoRenameFolder)
     case journal
@@ -3113,6 +3143,7 @@ private enum ReviewSheet: Identifiable {
         case .slideshowSetup: return "slideshowSetup"
         case .photoTags: return "photoTags"
         case .removeMetadata: return "removeMetadata"
+        case .redaction: return "redaction"
         case .export: return "export"
         case .rename: return "rename"
         case .journal: return "journal"
