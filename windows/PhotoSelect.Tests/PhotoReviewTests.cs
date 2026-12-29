@@ -59,6 +59,28 @@ public sealed class PhotoReviewTests : IDisposable
     }
 
     [Fact]
+    public void BatchMarksPersistTogetherAndInvalidBatchesDoNotApplyPartially()
+    {
+        var folder = fixture.CreateSubdirectory("photos");
+        Write(folder, "a.jpg");
+        Write(folder, "b.jpg");
+        var files = PhotoFolder.Read(folder.FullName);
+        var store = new ReviewStore(Path.Combine(fixture.FullName, "reviews"));
+        var review = store.Open(folder.FullName);
+        var keep = new PhotoMark(true, 3);
+        var rating = new PhotoMark(false, 2, true);
+
+        review.SaveMany([(files[0], keep), (files[1], rating)]);
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            review.SaveMany([(files[0], default), (files[1], rating with { Rating = 6 })]));
+
+        Assert.Equal(keep, review.Get(files[0]));
+        var saved = store.Open(folder.FullName);
+        Assert.Equal(keep, saved.Get(files[0]));
+        Assert.Equal(rating, saved.Get(files[1]));
+    }
+
+    [Fact]
     public void AReplacedPhotoDoesNotInheritTheOldMarks()
     {
         var folder = fixture.CreateSubdirectory("photos");

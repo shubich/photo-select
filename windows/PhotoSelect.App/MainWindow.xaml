@@ -16,7 +16,7 @@
             <Button x:Name="CleanupButton" DockPanel.Dock="Right" Click="Cleanup" IsEnabled="False">Очистка…</Button>
             <Menu x:Name="ExportMenu" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="0,0,6,0" IsEnabled="False">
                 <MenuItem Header="Экспорт">
-                    <MenuItem x:Name="ExportCurrent" Header="Текущий снимок…" Click="Export" Tag="current" />
+                    <MenuItem x:Name="ExportCurrent" Header="Выбранные снимки…" Click="Export" Tag="current" />
                     <MenuItem Header="Снимки с отметкой «Оставить»…" Click="Export" Tag="kept" />
                     <MenuItem Header="Всю папку…" Click="Export" />
                 </MenuItem>
@@ -56,8 +56,8 @@
                 <ColumnDefinition Width="245" />
                 <ColumnDefinition Width="*" />
             </Grid.ColumnDefinitions>
-            <ListBox x:Name="Photos" AutomationProperties.Name="Снимки" SelectionChanged="SelectPhoto"
-                     VirtualizingPanel.VirtualizationMode="Recycling">
+            <local:PhotoList x:Name="Photos" AutomationProperties.Name="Снимки" SelectionChanged="SelectPhoto"
+                             SelectionMode="Extended" VirtualizingPanel.VirtualizationMode="Recycling">
                 <ListBox.ItemContainerStyle>
                     <Style TargetType="ListBoxItem">
                         <Setter Property="HorizontalContentAlignment" Value="Stretch" />
@@ -72,7 +72,7 @@
                         </DockPanel>
                     </DataTemplate>
                 </ListBox.ItemTemplate>
-            </ListBox>
+            </local:PhotoList>
             <DockPanel Grid.Column="1" Margin="12,0,0,0">
                 <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8">
                     <Button x:Name="ToggleViewButton" DockPanel.Dock="Left" Click="ToggleView" IsEnabled="False">
@@ -85,6 +85,7 @@
                           Margin="0,0,6,0" IsEnabled="False">
                         <MenuItem Header="Слайд-шоу">
                             <MenuItem x:Name="SlideshowCurrent" Header="Текущая подборка…" Tag="current" Click="Slideshow" />
+                            <MenuItem x:Name="SlideshowSelected" Header="Выбранные снимки…" Tag="selected" Click="Slideshow" />
                             <MenuItem Header="Вся папка…" Click="Slideshow" />
                         </MenuItem>
                     </Menu>

@@ -47,19 +47,28 @@ public sealed class FolderReview
     public PhotoMark Get(PhotoFile photo) =>
         entries.TryGetValue(photo.Name, out var entry) && entry.Stamp == photo.Stamp ? entry.Mark : default;
 
-    public void Save(PhotoFile photo, PhotoMark mark)
+    public void Save(PhotoFile photo, PhotoMark mark) => SaveMany([(photo, mark)]);
+
+    public void SaveMany(IEnumerable<(PhotoFile File, PhotoMark Mark)> changes)
     {
-        if (mark.Rating is < 0 or > 5)
-            throw new ArgumentOutOfRangeException(nameof(mark));
-        if (mark == Get(photo))
+        Dictionary<string, Entry>? updated = null;
+        foreach (var (photo, mark) in changes)
+        {
+            if (mark.Rating is < 0 or > 5)
+                throw new ArgumentOutOfRangeException(nameof(changes), "Рейтинг должен быть от 0 до 5.");
+            var current = updated ?? entries;
+            var previous = current.TryGetValue(photo.Name, out var entry) && entry.Stamp == photo.Stamp
+                ? entry.Mark : default;
+            if (mark == previous)
+                continue;
+            updated ??= new Dictionary<string, Entry>(entries, StringComparer.Ordinal);
+            if (mark == default)
+                updated.Remove(photo.Name);
+            else
+                updated[photo.Name] = new Entry(photo.Stamp, mark);
+        }
+        if (updated is null)
             return;
-
-        var updated = new Dictionary<string, Entry>(entries, StringComparer.Ordinal);
-        if (mark == default)
-            updated.Remove(photo.Name);
-        else
-            updated[photo.Name] = new Entry(photo.Stamp, mark);
-
         AtomicJson.Write(path, updated);
         entries = updated;
     }

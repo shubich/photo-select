@@ -29,6 +29,9 @@ public partial class MainWindow : Window
     private PhotoRow[][] gridRows = [];
     private int gridColumns = 1;
     private PhotoRow? selectedRow;
+    private PhotoRow? rangeAnchor;
+
+    private int ActiveIndex => Array.IndexOf(rows, selectedRow);
 
     public MainWindow() => InitializeComponent();
 
@@ -102,7 +105,7 @@ public partial class MainWindow : Window
     private void FilterChanged(object sender, RoutedEventArgs e)
     {
         if (IsLoaded)
-            ApplyFilters(selectedRow?.File.Path);
+            ApplyFilters(selectedRow?.File.Path, keepSelection: true);
     }
 
     private bool MatchesFilters(PhotoRow row) =>
@@ -115,14 +118,23 @@ public partial class MainWindow : Window
             _ => true
         });
 
-    private void ApplyFilters(string? selectPath)
+    private void ApplyFilters(string? selectPath, bool keepSelection = false)
     {
+        var selected = keepSelection ? Photos.SelectedItems.Cast<PhotoRow>().ToHashSet() : [];
         rows = allRows.Where(MatchesFilters).ToArray();
         Photos.ItemsSource = rows;
         RebuildGrid();
-        var index = Array.FindIndex(rows, row => row.File.Path == selectPath);
-        Photos.SelectedIndex = index >= 0 ? index : rows.Length == 0 ? -1 : 0;
-        FilterCount.Text = $"{rows.Length} из {allRows.Length}";
+        var surviving = rows.Where(selected.Contains).ToArray();
+        var preferred = rows.FirstOrDefault(row => row.File.Path == selectPath);
+        if (surviving.Length > 0)
+        {
+            Photos.ReplaceSelection(surviving);
+            SetActive(preferred is not null && selected.Contains(preferred) ? preferred : surviving[0]);
+        }
+        else if ((preferred ?? rows.FirstOrDefault()) is { } first)
+            SelectRow(first, ModifierKeys.None);
+        rangeAnchor = selectedRow;
+        UpdateFilterCount();
         GridMessage.Text = allRows.Length == 0
             ? "В папке нет снимков поддерживаемых форматов."
             : "Нет снимков, подходящих под фильтры.";
@@ -133,23 +145,40 @@ public partial class MainWindow : Window
 
     private void SelectPhoto(object sender, SelectionChangedEventArgs e)
     {
-        if (selectedRow is not null)
-            selectedRow.IsSelected = false;
-        var row = Photos.SelectedItem as PhotoRow;
+        foreach (PhotoRow removed in e.RemovedItems)
+            removed.IsSelected = false;
+        foreach (PhotoRow added in e.AddedItems)
+            added.IsSelected = true;
+        var row = e.AddedItems.Cast<PhotoRow>().LastOrDefault()
+            ?? (selectedRow is { IsSelected: true } ? selectedRow : Photos.SelectedItem as PhotoRow);
+        if (!Keyboard.Modifiers.HasFlag(ModifierKeys.Shift))
+            rangeAnchor = row;
+        SetActive(row);
+    }
+
+    private void SetActive(PhotoRow? row)
+    {
+        var changed = selectedRow != row;
         selectedRow = row;
         ReviewControls.IsEnabled = ToggleViewButton.IsEnabled = row is not null;
         CompareButton.IsEnabled = row is not null && rows.Length >= 2;
         ExportCurrent.IsEnabled = row is not null;
         SlideshowCurrent.IsEnabled = row is not null;
+        SlideshowSelected.IsEnabled = row is not null;
         PhotoTitle.Text = row?.File.Name ?? "";
         if (row is not null)
         {
-            row.IsSelected = true;
             UpdateControls(row);
             ScrollGridToSelection();
         }
-        RefreshPreview();
+        UpdateFilterCount();
+        if (changed)
+            RefreshPreview();
     }
+
+    private void UpdateFilterCount() =>
+        FilterCount.Text = $"{rows.Length} из {allRows.Length}" +
+            (Photos.SelectedItems.Count > 1 ? $" · Выбрано: {Photos.SelectedItems.Count}" : "");
 
     private void ResizeGrid(object sender, SizeChangedEventArgs e)
     {
@@ -169,7 +198,7 @@ public partial class MainWindow : Window
 
     private void ScrollGridToSelection()
     {
-        var index = Photos.SelectedIndex;
+        var index = ActiveIndex;
         if (PhotoGrid.Visibility == Visibility.Visible && index >= 0 && index / gridColumns < gridRows.Length)
             PhotoGrid.ScrollIntoView(gridRows[index / gridColumns]);
     }
@@ -177,41 +206,72 @@ public partial class MainWindow : Window
     private void SelectTile(object sender, RoutedEventArgs e)
     {
         if (sender is FrameworkElement { DataContext: PhotoRow row })
-            SelectRow(row);
+            SelectRow(row, Keyboard.Modifiers);
     }
 
     private void OpenTile(object sender, MouseButtonEventArgs e)
     {
-        if (e.ChangedButton != MouseButton.Left || sender is not FrameworkElement { DataContext: PhotoRow row })
+        if (e.ChangedButton != MouseButton.Left || Keyboard.Modifiers != ModifierKeys.None ||
+            sender is not FrameworkElement { DataContext: PhotoRow row })
             return;
-        SelectRow(row);
+        SelectRow(row, ModifierKeys.None);
         SetPreview(true);
         e.Handled = true;
     }
 
-    private void SelectRow(PhotoRow row)
+    private void SelectRow(PhotoRow row, ModifierKeys modifiers)
     {
-        Photos.SelectedItem = row;
-        Photos.ScrollIntoView(row);
+        var anchor = Array.IndexOf(rows, rangeAnchor);
+        var index = Array.IndexOf(rows, row);
+        if (index < 0)
+            return;
+        if (modifiers.HasFlag(ModifierKeys.Shift) && anchor >= 0)
+        {
+            var range = rows[Math.Min(anchor, index)..(Math.Max(anchor, index) + 1)];
+            Photos.ReplaceSelection(modifiers.HasFlag(ModifierKeys.Control)
+                ? Photos.SelectedItems.Cast<PhotoRow>().Union(range).ToArray() : range);
+            SetActive(row);
+        }
+        else if (modifiers.HasFlag(ModifierKeys.Control))
+        {
+            if (row.IsSelected)
+                Photos.SelectedItems.Remove(row);
+            else
+                Photos.SelectedItems.Add(row);
+            rangeAnchor = row;
+        }
+        else
+        {
+            Photos.ReplaceSelection(new[] { row });
+            rangeAnchor = row;
+            SetActive(row);
+        }
+        if (selectedRow is not null)
+            Photos.ScrollIntoView(selectedRow);
     }
+
+    private PhotoRow[] SelectedRows() => rows.Where(row => row.IsSelected).ToArray();
 
     private void ToggleView(object sender, RoutedEventArgs e) =>
         SetPreview(PreviewPane.Visibility != Visibility.Visible);
 
     private void Compare(object sender, RoutedEventArgs e)
     {
-        if (Photos.SelectedIndex < 0 || rows.Length < 2)
+        if (selectedRow is null || rows.Length < 2)
             return;
-        var photos = new PhotoComparison(rows.Select(row => row.File).ToArray(), Photos.SelectedIndex);
+        var selected = SelectedRows();
+        var frames = selected.Length >= 2 ? selected : rows;
+        var photos = new PhotoComparison(frames.Select(row => row.File).ToArray(), Array.IndexOf(frames, selectedRow));
         new ComparisonWindow(photos) { Owner = this }.ShowDialog();
     }
 
     private void Slideshow(object sender, RoutedEventArgs e)
     {
-        var current = sender is MenuItem { Tag: "current" };
-        var frames = (current ? rows : allRows).Select(row => row.File).ToArray();
+        var scope = (sender as MenuItem)?.Tag;
+        var photos = scope switch { "current" => rows, "selected" => SelectedRows(), _ => allRows };
+        var frames = photos.Select(row => row.File).ToArray();
         if (frames.Length > 0)
-            new SlideshowWindow(frames, current ? Math.Max(0, Photos.SelectedIndex) : 0) { Owner = this }.ShowDialog();
+            new SlideshowWindow(frames, scope is "current" ? Math.Max(0, ActiveIndex) : 0) { Owner = this }.ShowDialog();
     }
 
     private async void Cleanup(object sender, RoutedEventArgs e)
@@ -222,7 +282,7 @@ public partial class MainWindow : Window
         if (dialog.ShowDialog() != true)
             return;
 
-        var selection = Photos.SelectedIndex;
+        var selection = ActiveIndex;
         var moved = new HashSet<string>(StringComparer.Ordinal);
         var errors = new List<string>();
         var canceled = false;
@@ -281,7 +341,7 @@ public partial class MainWindow : Window
             return;
         PhotoFile[] photos = item.Tag switch
         {
-            "current" => selectedRow is { } row ? [row.File] : [],
+            "current" => SelectedRows().Select(row => row.File).ToArray(),
             "kept" => allRows.Where(row => row.Mark.Keep).Select(row => row.File).ToArray(),
             _ => allRows.Select(row => row.File).ToArray()
         };
@@ -429,7 +489,7 @@ public partial class MainWindow : Window
                 _ = Dispatcher.InvokeAsync(() =>
                 {
                     if (Preview.IsVisible && Preview.Source == image && selectedRow == row && !row.Mark.Reviewed)
-                        SaveMark(row, row.Mark with { Reviewed = true }, automatic: true);
+                        SaveMarks([(row, row.Mark with { Reviewed = true })], automatic: true);
                 }, DispatcherPriority.Background);
             }
             finally
@@ -477,16 +537,43 @@ public partial class MainWindow : Window
 
     private void HandleKey(object sender, KeyEventArgs e)
     {
-        if (!Browser.IsEnabled || Photos.SelectedItem is not PhotoRow || Keyboard.Modifiers != ModifierKeys.None ||
-            Keyboard.FocusedElement is TextBox || Filters.IsKeyboardFocusWithin)
+        if (!Browser.IsEnabled || Keyboard.FocusedElement is TextBox || Filters.IsKeyboardFocusWithin)
             return;
 
+        var modifiers = Keyboard.Modifiers;
+        if (modifiers == ModifierKeys.Control && e.Key == Key.A && rows.Length > 0)
+        {
+            var active = selectedRow ?? rows[0];
+            Photos.SelectAll();
+            SetActive(active);
+            e.Handled = true;
+            return;
+        }
+        if (selectedRow is null || modifiers is not (ModifierKeys.None or ModifierKeys.Shift))
+            return;
+        if (modifiers == ModifierKeys.Shift)
+        {
+            var delta = e.Key switch
+            {
+                Key.Left => -1,
+                Key.Right => 1,
+                Key.Up => PhotoGrid.IsVisible && !Photos.IsKeyboardFocusWithin ? -gridColumns : -1,
+                Key.Down => PhotoGrid.IsVisible && !Photos.IsKeyboardFocusWithin ? gridColumns : 1,
+                _ => 0
+            };
+            if (delta != 0)
+            {
+                Step(delta, modifiers);
+                e.Handled = true;
+            }
+            return;
+        }
         switch (e.Key)
         {
             case Key.Left: Step(-1); break;
             case Key.Right: Step(1); break;
-            case Key.Up when PhotoGrid.IsVisible: Step(-gridColumns); break;
-            case Key.Down when PhotoGrid.IsVisible: Step(gridColumns); break;
+            case Key.Up: Step(PhotoGrid.IsVisible && !Photos.IsKeyboardFocusWithin ? -gridColumns : -1); break;
+            case Key.Down: Step(PhotoGrid.IsVisible && !Photos.IsKeyboardFocusWithin ? gridColumns : 1); break;
             case Key.Enter when Keyboard.FocusedElement is not Button { DataContext: not PhotoRow }:
                 if (!e.IsRepeat && !PreviewPane.IsVisible) SetPreview(true);
                 break;
@@ -510,17 +597,21 @@ public partial class MainWindow : Window
     private void Previous(object sender, RoutedEventArgs e) => Step(-1);
     private void Next(object sender, RoutedEventArgs e) => Step(1);
 
-    private void Step(int delta)
+    private void Step(int delta, ModifierKeys modifiers = ModifierKeys.None)
     {
-        var target = Photos.SelectedIndex + delta;
-        if (target < 0 || target >= Photos.Items.Count)
+        var target = ActiveIndex + delta;
+        if (target < 0 || target >= rows.Length)
             return;
-        Photos.SelectedIndex = target;
-        Photos.ScrollIntoView(Photos.SelectedItem);
+        SelectRow(rows[target], modifiers);
     }
 
     private void ToggleKeep(object sender, RoutedEventArgs e) => ToggleKeep();
-    private void ToggleKeep() => ChangeMark(mark => mark with { Keep = !mark.Keep });
+    private void ToggleKeep()
+    {
+        var rows = SelectedRows();
+        var keep = rows.Any(row => !row.Mark.Keep);
+        SaveMarks(rows.Select(row => (row, row.Mark with { Keep = keep })).ToArray());
+    }
 
     private void SetRating(object sender, RoutedEventArgs e)
     {
@@ -531,26 +622,27 @@ public partial class MainWindow : Window
 
     private void ChangeMark(Func<PhotoMark, PhotoMark> change)
     {
-        if (review is null || Photos.SelectedItem is not PhotoRow row)
-            return;
-        SaveMark(row, change(row.Mark));
+        SaveMarks(SelectedRows().Select(row => (row, change(row.Mark))).ToArray());
     }
 
-    private void SaveMark(PhotoRow row, PhotoMark mark, bool automatic = false)
+    private void SaveMarks((PhotoRow Row, PhotoMark Mark)[] changes, bool automatic = false)
     {
-        if (review is null)
+        if (review is null || changes.Length == 0)
             return;
         try
         {
-            review.Save(row.File, mark);
-            row.Mark = mark;
-            UpdateControls(row);
-            if (!automatic && !MatchesFilters(row))
+            review.SaveMany(changes.Select(change => (change.Row.File, change.Mark)));
+            foreach (var (row, mark) in changes)
+                row.Mark = mark;
+            if (selectedRow is { } active)
+                UpdateControls(active);
+            if (!automatic && changes.Any(change => !MatchesFilters(change.Row)))
             {
-                var index = Photos.SelectedIndex;
-                var nextPath = rows.Skip(index + 1).FirstOrDefault()?.File.Path
-                    ?? rows.Take(index).LastOrDefault()?.File.Path;
-                ApplyFilters(nextPath);
+                var index = ActiveIndex;
+                var nextPath = selectedRow is { } current && MatchesFilters(current) ? current.File.Path :
+                    rows.Skip(index + 1).FirstOrDefault(MatchesFilters)?.File.Path
+                    ?? rows.Take(index).LastOrDefault(MatchesFilters)?.File.Path;
+                ApplyFilters(nextPath, keepSelection: true);
             }
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
@@ -565,8 +657,10 @@ public partial class MainWindow : Window
 
     private void UpdateControls(PhotoRow row)
     {
-        KeepButton.Content = row.Mark.Keep ? "Снять «Оставить»" : "Оставить";
-        RatingText.Text = row.Mark.Rating == 0 ? "Без оценки" : $"Оценка: {row.Mark.Rating} ★";
+        var selection = Photos.SelectedItems.Cast<PhotoRow>();
+        KeepButton.Content = selection.All(photo => photo.Mark.Keep) ? "Снять «Оставить»" : "Оставить";
+        RatingText.Text = selection.Any(photo => photo.Mark.Rating != row.Mark.Rating) ? "Разные оценки" :
+            row.Mark.Rating == 0 ? "Без оценки" : $"Оценка: {row.Mark.Rating} ★";
     }
 
     private sealed class PhotoRow(PhotoFile file, PhotoMark mark) : INotifyPropertyChanged
