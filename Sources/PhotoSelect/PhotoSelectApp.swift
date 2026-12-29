@@ -52,6 +52,7 @@ private enum AppData {
     static let legacyTileWidthKey = "photoOverviewTileWidth"
     static let sidebarSearchEnabledKey = "sidebarSearchEnabled"
     static let subfolderBrowsingEnabledKey = "subfolderBrowsingEnabled"
+    static let previewFilmstripEnabledKey = "previewFilmstripEnabled"
 
     private static var directory: URL {
         URL.applicationSupportDirectory
@@ -71,7 +72,7 @@ private enum AppData {
         try photoTags.reset()
         let keys = [favoritePathsKey, recentFolderPathsKey, overviewZoomKey, legacyTileWidthKey,
                     sidebarSearchEnabledKey, subfolderBrowsingEnabledKey, SidebarDisplayMode.storageKey,
-                    SidebarRowSize.storageKey,
+                    SidebarRowSize.storageKey, previewFilmstripEnabledKey,
                     ComparisonSettings.differenceEnabledKey, PhotoViewingBackground.enabledKey,
                     PhotoViewingBackground.styleKey,
                     CleanupProtectionSettings.enabledKey, CleanupProtectionSettings.thresholdKey,
@@ -143,6 +144,7 @@ private struct PhotoSelectSettings: View {
     @AppStorage(SidebarRowSize.storageKey) private var sidebarRowSize: SidebarRowSize = .medium
     @AppStorage(AppData.sidebarSearchEnabledKey) private var sidebarSearchEnabled = true
     @AppStorage(AppData.subfolderBrowsingEnabledKey) private var subfolderBrowsingEnabled = true
+    @AppStorage(AppData.previewFilmstripEnabledKey) private var previewFilmstripEnabled = false
     @AppStorage(ComparisonSettings.differenceEnabledKey) private var differenceEnabled = true
     @AppStorage(PhotoViewingBackground.enabledKey) private var viewingBackgroundEnabled = false
     @AppStorage(PhotoViewingBackground.styleKey) private var viewingBackground = PhotoViewingBackground.defaultStyle
@@ -168,6 +170,7 @@ private struct PhotoSelectSettings: View {
                 .pickerStyle(.segmented)
                 Toggle("Показывать строку поиска по фото", isOn: $sidebarSearchEnabled)
                 Toggle("Разрешить просмотр подпапок", isOn: $subfolderBrowsingEnabled)
+                Toggle("Показывать фотоленту под превью", isOn: $previewFilmstripEnabled)
                 Toggle("Разрешить наложение «Разница» в сравнении", isOn: $differenceEnabled)
                 Toggle("Настраивать фон просмотра", isOn: $viewingBackgroundEnabled)
                 if viewingBackgroundEnabled {
@@ -330,6 +333,7 @@ private struct ContentView: View {
     @AppStorage(SidebarRowSize.storageKey) private var sidebarRowSize: SidebarRowSize = .medium
     @AppStorage(AppData.sidebarSearchEnabledKey) private var sidebarSearchEnabled = true
     @AppStorage(AppData.subfolderBrowsingEnabledKey) private var subfolderBrowsingEnabled = true
+    @AppStorage(AppData.previewFilmstripEnabledKey) private var previewFilmstripEnabled = false
     @AppStorage(AppData.overviewZoomKey) private var photoOverviewZoom = defaultOverviewZoom
     @AppStorage(CleanupProtectionSettings.enabledKey) private var cleanupProtectionEnabled = true
     @AppStorage(CleanupProtectionSettings.thresholdKey) private var cleanupProtectionThreshold =
@@ -693,6 +697,13 @@ private struct ContentView: View {
                     if !showOverview { preview }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                if previewFilmstripEnabled, showsPreview, !busy, let selection {
+                    let entries = browsePhotos
+                    if entries.contains(where: { $0.id == selection }) {
+                        Divider()
+                        PhotoFilmstrip(photos: entries, current: selection, onOpen: openPreview)
+                    }
+                }
                 Divider()
                 controls.padding()
             }
