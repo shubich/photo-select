@@ -1,15 +1,17 @@
 import ImageIO
 import SwiftUI
 
-struct SidebarThumbnail: View {
+struct PhotoThumbnail: View {
     let url: URL
+    var width: CGFloat = 48
+    var height: CGFloat = 36
 
     @State private var image: CGImage?
     @State private var failed = false
     @Environment(\.displayScale) private var displayScale
 
     var body: some View {
-        let maxPixels = Int((48 * displayScale).rounded(.up))
+        let maxPixels = Int((max(width, height) * displayScale).rounded(.up))
         ZStack {
             RoundedRectangle(cornerRadius: 4).fill(.quaternary)
             if let image {
@@ -25,10 +27,10 @@ struct SidebarThumbnail: View {
                 Image(systemName: "photo").foregroundStyle(.secondary)
             }
         }
-        .frame(width: 48, height: 36)
+        .frame(width: width, height: height)
         .accessibilityHidden(true)
         .task(id: maxPixels, priority: .utility) {
-            let result = await SidebarThumbnailLoader.shared.load(url, maxPixels: maxPixels)
+            let result = await PhotoThumbnailLoader.shared.load(url, maxPixels: maxPixels)
             guard !Task.isCancelled else { return }
             image = result
             failed = result == nil
@@ -36,8 +38,8 @@ struct SidebarThumbnail: View {
     }
 }
 
-private actor SidebarThumbnailLoader {
-    static let shared = SidebarThumbnailLoader()
+private actor PhotoThumbnailLoader {
+    static let shared = PhotoThumbnailLoader()
 
     func load(_ url: URL, maxPixels: Int) -> CGImage? {
         guard !Task.isCancelled, let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }

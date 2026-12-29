@@ -42,7 +42,7 @@ struct PhotoResizeSheet: View {
             Picker("Вариант", selection: $selectedPreset) {
                 ForEach(presets, id: \.self) { preset in
                     if let size = resize.targetSize(for: .preset(preset)) {
-                        Text("\(presetName(preset)) — \(size.width) × \(size.height)")
+                        Text("\(preset.title) — \(size.width) × \(size.height)")
                             .tag(Optional(preset))
                     }
                 }
@@ -89,14 +89,6 @@ struct PhotoResizeSheet: View {
         return "\(size) · \(Int64(clamping: bytes).formatted(.byteCount(style: .file)))"
     }
 
-    private func presetName(_ preset: PhotoResize.Preset) -> String {
-        switch preset {
-        case .highQuality: "Больше деталей"
-        case .balanced: "Сбалансированный"
-        case .compact: "Компактный"
-        }
-    }
-
     private func sizeField(_ title: LocalizedStringKey, axis: PhotoResize.Axis) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title)
@@ -112,6 +104,67 @@ struct PhotoResizeSheet: View {
                 }
             ))
             .labelsHidden()
+        }
+    }
+}
+
+struct PhotoCompressionSheet: View {
+    let photos: [Photo]
+    let favoritePaths: Set<String>
+    let onConfirm: (PhotoResize.Preset, [Photo], Bool) -> Void
+    let onCancel: () -> Void
+    @State private var preset: PhotoResize.Preset = .balanced
+    @State private var keepingOriginals = true
+    @State private var protectFavorites = true
+
+    var body: some View {
+        let supported = photos.filter(PhotoResize.supports)
+        let nonFavorites = supported.filter { !favoritePaths.contains($0.url.path) }
+        let favoriteCount = supported.count - nonFavorites.count
+        let targets = !keepingOriginals && protectFavorites ? nonFavorites : supported
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Сжать выбранные фото").font(.title2.bold())
+            Text("Фото для сжатия: \(targets.count) из \(photos.count).")
+            if supported.count < photos.count {
+                Text("Фото в неподдерживаемых форматах будут пропущены.")
+                    .foregroundStyle(.secondary)
+            }
+            Picker("Вариант", selection: $preset) {
+                ForEach(PhotoResize.Preset.allCases, id: \.self) { preset in
+                    Text("\(preset.title) — \(preset.rawValue)% от длинной стороны").tag(preset)
+                }
+            }
+            Toggle("Оставить оригиналы", isOn: $keepingOriginals)
+            if !keepingOriginals {
+                if favoriteCount > 0 {
+                    FavoriteProtectionToggle(isOn: $protectFavorites, favoriteCount: favoriteCount)
+                }
+                Text("Каждый оригинал попадёт в Корзину только после сохранения и проверки меньшей копии.")
+                    .foregroundStyle(.secondary)
+            }
+            Text("Копии сохраняются в той же папке только если получились легче. Не все метаданные переносятся.")
+                .foregroundStyle(.secondary)
+            HStack {
+                Spacer()
+                Button("Отмена", action: onCancel).keyboardShortcut(.cancelAction)
+                Button(keepingOriginals ? "Сохранить копии" : "Заменить копиями") {
+                    onConfirm(preset, targets, keepingOriginals)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(targets.isEmpty)
+            }
+        }
+        .padding(20)
+        .frame(width: 460)
+    }
+}
+
+private extension PhotoResize.Preset {
+    var title: String {
+        switch self {
+        case .highQuality: "Больше деталей"
+        case .balanced: "Сбалансированный"
+        case .compact: "Компактный"
         }
     }
 }

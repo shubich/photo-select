@@ -53,6 +53,102 @@ final class PhotoSelectionTests: XCTestCase {
         XCTAssertNotNil(SelectionCleanupChallenge(photoCount: 6, enabled: true, threshold: 5))
     }
 
+    func testListSelectionPreviewsAddedRowsAndDoesNotRestoreHiddenRows() throws {
+        try withFolder { folder in
+            let ids = try (1...5).map { try makeFile("photo\($0).jpg", in: folder) }
+            let photos = try ids.map(Photo.init(url:))
+            var selection = PhotoListSelection()
+            selection.select(ids[1])
+            selection.replace(with: Set(ids[1...3]), in: ids)
+            XCTAssertEqual(selection.preview, ids[3])
+            selection.replace(with: Set(ids[1...3]).union([ids[0]]), in: ids)
+            XCTAssertEqual(selection.preview, ids[0])
+            selection.replace(with: Set(ids[1...3]), in: ids)
+            XCTAssertEqual(selection.preview, ids[1])
+
+            let visible = [photos[4], photos[3], photos[2]]
+            XCTAssertEqual(selection.photos(in: visible).map(\.id), [ids[3], ids[2]])
+            selection.reconcile(in: visible.map(\.id))
+            XCTAssertEqual(selection.preview, ids[3])
+            selection.reconcile(in: ids)
+            XCTAssertEqual(selection.photos(in: photos).map(\.id), [ids[2], ids[3]])
+
+            selection.select(nil)
+            selection.reconcile(in: ids)
+            XCTAssertNil(selection.preview)
+            XCTAssertTrue(selection.photos(in: photos).isEmpty)
+        }
+    }
+
+    func testExportCopiesOnlySelectedUnchangedPhotosWithoutOverwriting() throws {
+        try withFolder { folder in
+            let destination = folder.appendingPathComponent("export", isDirectory: true)
+            try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: false)
+            let first = try Photo(url: makeFile("one.jpg", in: folder))
+            let changed = try Photo(url: makeFile("two.jpg", in: folder))
+            let unselected = try Photo(url: makeFile("three.jpg", in: folder))
+            let existing = destination.appendingPathComponent("ONE.jpg")
+            let existingData = Data([8, 9])
+            try existingData.write(to: existing)
+            try Data([1, 2, 3]).write(to: changed.url, options: .atomic)
+
+            var selection = PhotoListSelection()
+            let photos = [first, changed, unselected]
+            selection.replace(with: [first.id, changed.id], in: photos.map(\.id))
+            let result = try PhotoCopies.export(selection.photos(in: photos), to: destination)
+            XCTAssertEqual(result.copies.map(\.name), ["one_2.jpg"])
+            XCTAssertEqual(result.failures.count, 1)
+            XCTAssertTrue(result.failures[0].hasPrefix("two.jpg:"))
+            XCTAssertEqual(Set(try FileManager.default.contentsOfDirectory(atPath: destination.path)), ["ONE.jpg", "one_2.jpg"])
+            XCTAssertEqual(try Data(contentsOf: existing), existingData)
+            XCTAssertEqual(try Data(contentsOf: XCTUnwrap(result.copies.first).url), try Data(contentsOf: first.url))
+        }
+    }
+
+    func testBatchCompressionKeepsOriginalsAndReportsFilesWithoutSmallerCopies() throws {
+        try withFolder { folder in
+            let first = try Photo(url: makeImage("one.jpg", in: folder, offset: 0, type: .jpeg, width: 256, height: 128))
+            let tiny = try Photo(url: makeImage("tiny.jpg", in: folder, offset: 0, type: .jpeg, width: 1, height: 1))
+            let second = try Photo(url: makeImage("two.jpg", in: folder, offset: 8, type: .jpeg, width: 256, height: 128))
+            let result = PhotoCopies.compress([first, tiny, second], using: .balanced)
+
+            XCTAssertEqual(result.sources.map(\.id), [first.id, second.id])
+            XCTAssertEqual(result.copies.map(\.name), ["one_128x64.jpg", "two_128x64.jpg"])
+            XCTAssertEqual(result.failures.count, 1)
+            for (original, copy) in zip(result.sources, result.copies) {
+                XCTAssertNoThrow(try original.verifyUnchanged())
+                XCTAssertLessThan(try XCTUnwrap(copy.byteCount), try XCTUnwrap(original.byteCount))
+            }
+            XCTAssertNoThrow(try tiny.verifyUnchanged())
+        }
+    }
+
+    func testBatchCompressionReplacementReportsOnlyOriginalsSuccessfullyTrashed() throws {
+        try withFolder { folder in
+            let first = try Photo(url: makeImage("one.jpg", in: folder, offset: 0, type: .jpeg, width: 256, height: 128))
+            let second = try Photo(url: makeImage("two.jpg", in: folder, offset: 8, type: .jpeg, width: 256, height: 128))
+            let tiny = try Photo(url: makeImage("tiny.jpg", in: folder, offset: 0, type: .jpeg, width: 1, height: 1))
+            let trash = folder.appendingPathComponent(".trash-test")
+            var attempts: [URL] = []
+
+            let result = PhotoCopies.compress([first, second, tiny], using: .balanced, keepingOriginals: false) { original in
+                attempts.append(original.id)
+                let copy = folder.appendingPathComponent("\(original.url.deletingPathExtension().lastPathComponent)_128x64.jpg")
+                XCTAssertLessThan(try XCTUnwrap(Photo(url: copy).byteCount), try XCTUnwrap(original.byteCount))
+                if original.id == second.id { throw CocoaError(.fileWriteNoPermission) }
+                try FileManager.default.moveItem(at: original.url, to: trash)
+            }
+
+            XCTAssertEqual(attempts, [first.id, second.id])
+            XCTAssertEqual(result.replacements, [first.id: try XCTUnwrap(result.copies.first?.id)])
+            XCTAssertEqual(result.copies.count, 2)
+            XCTAssertEqual(result.failures.count, 2)
+            XCTAssertNoThrow(try second.verifyUnchanged())
+            XCTAssertNoThrow(try tiny.verifyUnchanged())
+            XCTAssertFalse(FileManager.default.fileExists(atPath: first.url.path))
+        }
+    }
+
     func testFavoriteProtectionNarrowsTheTrashBatchAndChallengeWithoutChangingRetainedPhotos() throws {
         try withFolder { folder in
             let favorite = try Photo(url: makeFile("favorite.jpg", in: folder))

@@ -1,0 +1,48 @@
+import Foundation
+
+public struct PhotoListSelection {
+    public private(set) var ids: Set<URL> = []
+    public private(set) var preview: URL?
+
+    public init() {}
+
+    public func photos(in visible: [Photo]) -> [Photo] {
+        visible.filter { ids.contains($0.id) }
+    }
+
+    public mutating func select(_ id: URL?) {
+        ids = id.map { [$0] } ?? []
+        preview = id
+    }
+
+    public mutating func replace(with selection: Set<URL>, in visible: [URL]) {
+        let next = selection.intersection(visible)
+        guard next != ids else { return }
+        let added = next.subtracting(ids)
+        let origin = preview.flatMap { visible.firstIndex(of: $0) }
+        if let origin, added.count > 1 {
+            // A range selection adds several rows at once; preview its far endpoint.
+            preview = visible.enumerated().filter { added.contains($0.element) }
+                .max { abs($0.offset - origin) < abs($1.offset - origin) }?.element
+        } else if let newlySelected = visible.first(where: added.contains) {
+            preview = newlySelected
+        } else if preview.map(next.contains) != true {
+            preview = visible.first(where: next.contains)
+        }
+        ids = next
+    }
+
+    public mutating func reconcile(in visible: [URL], fallback index: Int? = nil) {
+        ids.formIntersection(visible)
+        if let preview, ids.contains(preview) { return }
+        preview = visible.first(where: ids.contains)
+        if preview == nil, let index, !visible.isEmpty {
+            select(visible[min(index, visible.count - 1)])
+        }
+    }
+
+    public mutating func remap(_ replacements: [URL: URL]) {
+        ids = Set(ids.map { replacements[$0] ?? $0 })
+        preview = preview.map { replacements[$0] ?? $0 }
+    }
+}
