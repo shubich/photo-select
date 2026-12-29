@@ -2,35 +2,57 @@ import AppKit
 import PhotoSelection
 import SwiftUI
 
+enum PhotoGridLayout {
+    static let spacing: CGFloat = 8
+    static let padding: CGFloat = 8
+
+    static func tileWidth(for columns: Int, in viewportWidth: CGFloat) -> CGFloat {
+        let contentWidth = viewportWidth - 2 * padding - CGFloat(columns - 1) * spacing
+        return floor(contentWidth / CGFloat(columns))
+    }
+}
+
 struct PhotoGrid<Actions: View>: View {
     let photos: [Photo]
     let selection: PhotoListSelection
     let tileWidth: CGFloat
+    let isVisible: Bool
+    let onOpen: (URL) -> Void
     let onSelect: (URL, NSEvent.ModifierFlags) -> Void
     @ViewBuilder let actions: (Photo) -> Actions
 
+    @State private var lastVisibleSelection: URL?
+
     var body: some View {
-        let columns = [GridItem(.adaptive(minimum: tileWidth, maximum: tileWidth), spacing: 8)]
+        let columns = [GridItem(.adaptive(minimum: tileWidth, maximum: tileWidth), spacing: PhotoGridLayout.spacing)]
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVGrid(columns: columns, spacing: 8) {
+                LazyVGrid(columns: columns, spacing: PhotoGridLayout.spacing) {
                     ForEach(photos) { photo in
                         tile(photo)
                             .id(photo.id)
                     }
                 }
-                .padding(8)
+                .padding(PhotoGridLayout.padding)
             }
             .onAppear {
-                if let id = selection.preview { proxy.scrollTo(id) }
+                if isVisible { scrollToSelection(using: proxy) }
             }
-            .onChange(of: selection.preview) { id in
-                if let id { proxy.scrollTo(id) }
+            .onChange(of: isVisible) { visible in
+                if visible, lastVisibleSelection != selection.preview { scrollToSelection(using: proxy) }
+            }
+            .onChange(of: selection.preview) { _ in
+                if isVisible { scrollToSelection(using: proxy) }
             }
             .onChange(of: photos.map(\.id)) { ids in
-                if let id = selection.preview, ids.contains(id) { proxy.scrollTo(id) }
+                if isVisible, let id = selection.preview, ids.contains(id) { proxy.scrollTo(id) }
             }
         }
+    }
+
+    private func scrollToSelection(using proxy: ScrollViewProxy) {
+        lastVisibleSelection = selection.preview
+        if let id = selection.preview { proxy.scrollTo(id) }
     }
 
     private func tile(_ photo: Photo) -> some View {
@@ -40,7 +62,14 @@ struct PhotoGrid<Actions: View>: View {
         let status = photo.keep ? "Оставить" : photo.isReviewed ? "Просмотрено" : "Не просмотрено"
         let rating = photo.rating.map { "Оценка: \($0) из 5" } ?? "Без оценки"
         return Button {
-            onSelect(photo.id, NSApp.currentEvent?.modifierFlags ?? [])
+            let event = NSApp.currentEvent
+            let modifiers = event?.modifierFlags ?? []
+            if let event, (event.type == .leftMouseUp || event.type == .leftMouseDown), event.clickCount == 2,
+               modifiers.intersection([.shift, .command, .option, .control]).isEmpty {
+                onOpen(photo.id)
+            } else {
+                onSelect(photo.id, modifiers)
+            }
         } label: {
             PhotoThumbnail(url: photo.url, width: tileWidth - 8, height: (tileWidth - 8) * 0.75)
                 .id(photo.fileVersion)

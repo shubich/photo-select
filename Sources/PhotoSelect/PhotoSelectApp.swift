@@ -99,7 +99,6 @@ private struct ContentView: View {
         let cancel: () -> Void
     }
     private enum SidebarSection { case favorites, folder }
-    private enum PhotoBrowserMode: String { case list, grid }
     private enum CleanupScope: CaseIterable {
         case folder, currentSection
 
@@ -112,10 +111,14 @@ private struct ContentView: View {
     }
 
     private static let favoritePathsKey = "favoritePhotoPaths"
+    private static let minimumOverviewTileWidth = 80.0
+    private static var defaultOverviewZoom: Double {
+        let previousWidth = UserDefaults.standard.object(forKey: "photoOverviewTileWidth") as? Double ?? 144
+        return min(max((previousWidth - 80) / (320 - 80), 0), 1)
+    }
 
     @AppStorage(SidebarDisplayMode.storageKey) private var sidebarDisplayMode: SidebarDisplayMode = .names
-    @AppStorage("photoBrowserMode") private var photoBrowserMode: PhotoBrowserMode = .list
-    @AppStorage("photoGridTileWidth") private var photoGridTileWidth = 100.0
+    @AppStorage("photoOverviewZoom") private var photoOverviewZoom = defaultOverviewZoom
     @AppStorage(CleanupProtectionSettings.enabledKey) private var cleanupProtectionEnabled = true
     @AppStorage(CleanupProtectionSettings.thresholdKey) private var cleanupProtectionThreshold =
         SelectionCleanupChallenge.minimumThreshold
@@ -134,6 +137,7 @@ private struct ContentView: View {
     @State private var includeUnreviewed = false
     @State private var previewDetails: (id: URL, metadata: PhotoPreviewMetadata?)?
     @State private var previewRevision = 0
+    @State private var isPreviewOpen = false
     @State private var comparison: PhotoComparison?
     @State private var isFullScreen = false
     @State private var fullScreenRequest: UUID?
@@ -183,7 +187,10 @@ private struct ContentView: View {
     private var busy: Bool {
         loading || cleaning || rotating || renaming || converting || resizing || exporting || scanActivity != nil
     }
-    private var fullScreenIndex: Int? { isFullScreen && !loading && scanActivity == nil ? selectedIndex : nil }
+    private var showsPreview: Bool { isPreviewOpen && selectedIndex != nil }
+    private var fullScreenIndex: Int? {
+        isFullScreen && showsPreview && !loading && scanActivity == nil ? selectedIndex : nil
+    }
 
     var body: some View {
         Group {
@@ -217,12 +224,19 @@ private struct ContentView: View {
                 return true
             }
             switch key {
+            case NSCarriageReturnCharacter, NSEnterCharacter:
+                guard !showsPreview, !busy, reviewSheet == nil, notice == nil, let selection else { return false }
+                if !isRepeat { openPreview(selection) }
+                return true
             case 0x1B: // Escape
                 guard reviewSheet == nil, notice == nil, isFullScreen || !listSelection.ids.isEmpty else { return false }
                 if !isRepeat {
-                    listSelection.select(nil)
-                    retainedUnreviewedSelection = nil
-                    if isFullScreen { toggleFullScreen() }
+                    if showsPreview || isFullScreen {
+                        closePreview()
+                    } else {
+                        listSelection.select(nil)
+                        retainedUnreviewedSelection = nil
+                    }
                 }
                 return true
             case NSBackspaceCharacter, NSDeleteCharacter, NSDeleteFunctionKey:
@@ -271,7 +285,16 @@ private struct ContentView: View {
         HSplitView {
             sidebar.frame(minWidth: 335, idealWidth: 340, maxWidth: 360)
             VStack(spacing: 0) {
-                preview.frame(maxWidth: .infinity, maxHeight: .infinity)
+                ZStack {
+                    let showOverview = !busy && !showsPreview
+                    photoOverview(isVisible: showOverview)
+                        .opacity(showOverview ? 1 : 0)
+                        .allowsHitTesting(showOverview)
+                        .disabled(!showOverview)
+                        .accessibilityHidden(!showOverview)
+                    if !showOverview { preview }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
                 Divider()
                 controls.padding()
             }
@@ -337,6 +360,17 @@ private struct ContentView: View {
 
     private func toggleFullScreen() {
         fullScreenRequest = UUID()
+    }
+
+    private func openPreview(_ id: URL) {
+        guard !busy, reviewSheet == nil, notice == nil, browsePhotos.contains(where: { $0.id == id }) else { return }
+        if id != selection { listSelection.select(id) }
+        isPreviewOpen = true
+    }
+
+    private func closePreview() {
+        isPreviewOpen = false
+        if isFullScreen { toggleFullScreen() }
     }
 
     private var sidebar: some View {
@@ -590,7 +624,6 @@ private struct ContentView: View {
         let targets = listSelection.photos(in: entries)
         return VStack(spacing: 0) {
             if folder != nil {
-                photoBrowserControls
                 selectionActions(for: targets)
             }
             if entries.isEmpty, let emptyMessage {
@@ -598,49 +631,22 @@ private struct ContentView: View {
                     .foregroundStyle(.secondary)
                     .padding(12)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            } else if photoBrowserMode == .grid {
-                PhotoGrid(photos: entries, selection: listSelection, tileWidth: photoGridTileWidth) { id, modifiers in
-                    guard photoBrowserMode == .grid, sidebarSection == section, sidebarExpanded, !busy,
-                          reviewSheet == nil, notice == nil else { return }
-                    let visible = browsePhotos.map(\.id)
-                    guard visible == ids else { return }
-                    listSelection.selectTile(id, in: visible, extendingRange: modifiers.contains(.shift),
-                                             toggling: modifiers.contains(.command))
-                } actions: { photo in
-                    photoContextMenu(photo)
-                }
             } else {
                 photoRows(entries, selection: Binding(
                     get: { listSelection.ids.intersection(ids) },
                     set: { updated in
-                        guard photoBrowserMode == .list, sidebarSection == section, sidebarExpanded, !busy,
+                        guard sidebarSection == section, sidebarExpanded, !busy,
                               reviewSheet == nil else { return }
                         let visible = browsePhotos.map(\.id)
-                        guard visible == ids else { return }
-                        listSelection.replace(with: updated, in: visible)
+                        let next = updated.intersection(visible)
+                        guard updated.isEmpty || !next.isEmpty,
+                              next != listSelection.ids.intersection(visible) else { return }
+                        listSelection.replace(with: next, in: visible)
+                        isPreviewOpen = selection != nil
                     }
                 ))
             }
         }
-    }
-
-    private var photoBrowserControls: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Picker("Вид фотографий", selection: $photoBrowserMode) {
-                Text("Список").tag(PhotoBrowserMode.list)
-                Text("Сетка").tag(PhotoBrowserMode.grid)
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            if photoBrowserMode == .grid {
-                Slider(value: $photoGridTileWidth, in: 72...146, step: 2) {
-                    Text("Размер плиток")
-                        .padding(.trailing, 8)
-                }
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.bottom, 4)
     }
 
     private func selectionActions(for targets: [Photo]) -> some View {
@@ -671,6 +677,7 @@ private struct ContentView: View {
 
     private func photoRows(_ entries: [Photo], selection highlightedRows: Binding<Set<URL>>) -> some View {
         let selectedIDs = highlightedRows.wrappedValue
+        let reopenID = showsPreview ? nil : selection
         return ScrollViewReader { proxy in
             List(selection: highlightedRows) {
                 ForEach(entries) { photo in
@@ -692,7 +699,11 @@ private struct ContentView: View {
                     }
                     .contentShape(Rectangle())
                     .background {
-                        NeutralPhotoListHighlight()
+                        NeutralPhotoListHighlight(onClick: photo.id == reopenID ? {
+                            if !showsPreview, selection == photo.id {
+                                openPreview(photo.id)
+                            }
+                        } : nil)
                             .allowsHitTesting(false)
                             .accessibilityHidden(true)
                     }
@@ -784,7 +795,7 @@ private struct ContentView: View {
             ProgressView("Экспортируем оригиналы…")
         } else if busy {
             ProgressView(loading ? "Открываем папку…" : "Переносим фото в Корзину…")
-        } else if let index = selectedIndex {
+        } else if showsPreview, let index = selectedIndex {
             let photo = photos[index]
             PhotoPreview(
                 photo: photo, maxPixels: 3200, showsName: false, allowsZoom: true,
@@ -798,15 +809,66 @@ private struct ContentView: View {
             )
             .id(photo.id)
             .id(previewRevision)
-        } else if photos.isEmpty {
+        }
+    }
+
+    @ViewBuilder private func photoOverview(isVisible: Bool) -> some View {
+        let entries = browsePhotos
+        if photos.isEmpty {
             Text(folder == nil ? "Откройте папку с фотографиями" : "В папке нет фотографий")
                 .foregroundStyle(.secondary)
-        } else if sidebarSection == .favorites && browsePhotos.isEmpty {
+        } else if sidebarSection == .favorites && entries.isEmpty {
             Text("В этой папке пока нет избранных снимков").foregroundStyle(.secondary)
-        } else if sidebarSection == .folder && filter != .all && browsePhotos.isEmpty {
+        } else if entries.isEmpty {
             Text("Нет фото по этому фильтру").foregroundStyle(.secondary)
         } else {
-            Text("Выберите фото в списке").foregroundStyle(.secondary)
+            GeometryReader { geometry in
+                // Leave room for a scrollbar even when macOS is set to always show it.
+                let scrollbar = NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy)
+                let minimum = Self.minimumOverviewTileWidth
+                let maximum = PhotoGridLayout.tileWidth(for: 3, in: geometry.size.width - scrollbar)
+                let zoomSpan = max(1, maximum - minimum)
+                let tileWidth = minimum + photoOverviewZoom * zoomSpan
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack {
+                        Text("Обзор фото").font(.headline)
+                        Spacer()
+                        Text("Двойной клик или Enter — открыть")
+                            .foregroundStyle(.secondary)
+                    }
+                    .overlay {
+                        Slider(value: $photoOverviewZoom, in: 0...1) {
+                            Text("Размер миниатюр")
+                        }
+                        .labelsHidden()
+                        .frame(width: min(440, geometry.size.width * 0.4))
+                        .help("Размер миниатюр: ⌘ + прокрутка или жест двумя пальцами")
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.top, 16)
+                    .padding(.bottom, 8)
+                    PhotoGrid(photos: entries, selection: listSelection, tileWidth: tileWidth,
+                              isVisible: isVisible, onOpen: openPreview) { id, modifiers in
+                        guard !busy, !showsPreview, reviewSheet == nil, notice == nil else { return }
+                        isPreviewOpen = false
+                        listSelection.selectTile(id, in: entries.map(\.id), extendingRange: modifiers.contains(.shift),
+                                                 toggling: modifiers.contains(.command))
+                    } actions: { photo in
+                        photoContextMenu(photo)
+                    }
+                    .background {
+                        if isVisible {
+                            PhotoOverviewZoomMonitor { factor in
+                                let width = minimum + photoOverviewZoom * zoomSpan
+                                photoOverviewZoom = min(max((width * factor - minimum) / zoomSpan, 0), 1)
+                            }
+                            .allowsHitTesting(false)
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 8)
+            .id(folder)
         }
     }
 
@@ -816,6 +878,11 @@ private struct ContentView: View {
         let commonRating = targets.map { $0.rating ?? 0 }.min() ?? 0
         return VStack(alignment: .leading, spacing: 12) {
             HStack {
+                Button(action: closePreview) {
+                    Label("К миниатюрам", systemImage: "square.grid.2x2").labelStyle(.iconOnly)
+                }
+                .help("Закрыть снимок и вернуться к миниатюрам (Esc)")
+                .disabled(!showsPreview)
                 navigationButton(-1)
                 navigationButton(1)
                 Button(action: startComparison) {
@@ -1109,6 +1176,7 @@ private struct ContentView: View {
                 includeUnreviewed = false
                 retainedUnreviewedSelection = nil
                 listSelection.select(nil)
+                isPreviewOpen = false
             } catch {
                 notice = Notice(title: "Не удалось открыть папку", message: error.localizedDescription)
             }
