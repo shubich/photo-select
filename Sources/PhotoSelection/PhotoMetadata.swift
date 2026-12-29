@@ -9,6 +9,13 @@ public enum PhotoMetadata {
         return model
     }
 
+    package static func focalLength(in properties: [String: Any]) -> Double? {
+        let exif = properties[kCGImagePropertyExifDictionary as String] as? [String: Any]
+        guard let value = exif?[kCGImagePropertyExifFocalLength as String] as? Double,
+              value.isFinite, value > 0 else { return nil }
+        return value
+    }
+
     public static func captureDate(in properties: [String: Any]) -> Date? {
         let exif = properties[kCGImagePropertyExifDictionary as String] as? [String: Any]
         guard let timestamp = exif?[kCGImagePropertyExifDateTimeOriginal as String] as? String else { return nil }

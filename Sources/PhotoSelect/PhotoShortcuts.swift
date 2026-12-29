@@ -13,6 +13,7 @@ enum PhotoShortcut {
     }
 
     static let copyKey: Character = "c"
+    static let viewingControlsKeys = Set("hр".unicodeScalars.map { Int($0.value) })
     static let enterKeys = [NSCarriageReturnCharacter, NSEnterCharacter]
     static let space = 0x20
     static let escape = 0x1B
@@ -67,6 +68,7 @@ enum PhotoShortcutMode: String, CaseIterable, Identifiable {
         let escape = "Esc"
         let enter = "Return / Enter"
         let previousOrNext = Row(arrows, "Предыдущий или следующий снимок")
+        let viewingControls = Row("H / Р", "Показать или скрыть нижнюю панель")
         let remove = Row("⌫ / ⌦", "Открыть подтверждение удаления (вне безопасного режима)")
         let copy = Row(KeyboardShortcut(KeyEquivalent(PhotoShortcut.copyKey), modifiers: .command),
                        "Скопировать выбранные файлы для вставки в Finder")
@@ -88,9 +90,10 @@ enum PhotoShortcutMode: String, CaseIterable, Identifiable {
         case .preview:
             return [previousOrNext, Row(escape, "Вернуться к миниатюрам")] + selection + folder
         case .fullScreen:
-            return [previousOrNext, Row(escape, "Выйти из полноэкранного просмотра"), copy, remove]
+            return [previousOrNext, viewingControls, Row(escape, "Выйти из полноэкранного просмотра"), copy, remove]
         case .slideshow:
-            return [previousOrNext, Row("Пробел", "Пауза или продолжение"), Row(escape, "Вернуться к отбору")]
+            return [previousOrNext, viewingControls, Row("Пробел", "Пауза или продолжение"),
+                    Row(escape, "Вернуться к отбору")]
         case .comparison:
             return [Row(arrows, "Сменить сравниваемый снимок"), Row(escape, "Закрыть сравнение")]
         case .matches, .dialog:

@@ -65,6 +65,7 @@ private enum AppData {
     static let sidebarSearchEnabledKey = "sidebarSearchEnabled"
     static let subfolderBrowsingEnabledKey = "subfolderBrowsingEnabled"
     static let previewFilmstripEnabledKey = "previewFilmstripEnabled"
+    static let fullScreenDetailsEnabledKey = "fullScreenDetailsEnabled"
 
     private static var directory: URL {
         URL.applicationSupportDirectory
@@ -84,7 +85,7 @@ private enum AppData {
         try photoTags.reset()
         let keys = [favoritePathsKey, recentFolderPathsKey, overviewZoomKey, legacyTileWidthKey,
                     sidebarSearchEnabledKey, subfolderBrowsingEnabledKey, SidebarDisplayMode.storageKey,
-                    SidebarRowSize.storageKey, previewFilmstripEnabledKey,
+                    SidebarRowSize.storageKey, previewFilmstripEnabledKey, fullScreenDetailsEnabledKey,
                     ComparisonSettings.differenceEnabledKey, PhotoViewingBackground.enabledKey,
                     PhotoViewingBackground.styleKey,
                     CleanupProtectionSettings.enabledKey, CleanupProtectionSettings.thresholdKey,
@@ -379,6 +380,7 @@ private struct ContentView: View {
     @AppStorage(AppData.subfolderBrowsingEnabledKey) private var subfolderBrowsingEnabled = true
     @AppStorage(AppData.previewFilmstripEnabledKey) private var previewFilmstripEnabled = false
     @AppStorage(AppData.overviewZoomKey) private var photoOverviewZoom = defaultOverviewZoom
+    @AppStorage(AppData.fullScreenDetailsEnabledKey) private var fullScreenDetailsEnabled = false
     @AppStorage(CleanupProtectionSettings.enabledKey) private var cleanupProtectionEnabled = true
     @AppStorage(CleanupProtectionSettings.thresholdKey) private var cleanupProtectionThreshold =
         SelectionCleanupChallenge.minimumThreshold
@@ -418,7 +420,9 @@ private struct ContentView: View {
     @State private var isPreviewOpen = false
     @State private var comparison: PhotoComparison?
     @State private var slideshow: PhotoSlideshow?
+    @State private var showsSlideshowControls = true
     @State private var isFullScreen = false
+    @State private var showsFullScreenControls = true
     @State private var fullScreenRequest: UUID?
     @State private var mode: CleanupMode = .unmarked
     @State private var threshold = 2
@@ -579,7 +583,8 @@ private struct ContentView: View {
             .disabled(slideshow != nil)
             .accessibilityHidden(slideshow != nil)
             if let slideshow {
-                PhotoSlideshowView(slideshow: slideshow, onReady: { self.slideshow?.markReady($0) },
+                PhotoSlideshowView(slideshow: slideshow, showsControls: $showsSlideshowControls,
+                                   onReady: { self.slideshow?.markReady($0) },
                                    onElapsed: { self.slideshow?.advance(ifWaitingAt: $0) },
                                    onStep: { self.slideshow?.step($0) },
                                    onTogglePlayback: { self.slideshow?.togglePlayback() },
@@ -590,6 +595,7 @@ private struct ContentView: View {
         .background(WindowFullScreen(isFullScreen: $isFullScreen, request: fullScreenRequest))
         .onAppear { currentShortcutMode = shortcutMode }
         .onChange(of: shortcutMode) { currentShortcutMode = $0 }
+        .onChange(of: isFullScreen) { if !$0 { showsFullScreenControls = true } }
         .task { loadPhotoTags() }
         .task(id: sortMetadataKeys) { await loadSortMetadata() }
         .onChange(of: sidebarSearchEnabled) { enabled in
@@ -625,6 +631,9 @@ private struct ContentView: View {
                 switch key {
                 case PhotoShortcut.space:
                     if !isRepeat { slideshow?.togglePlayback() }
+                    return true
+                case _ where PhotoShortcut.viewingControlsKeys.contains(key):
+                    if !isRepeat { showsSlideshowControls.toggle() }
                     return true
                 case PhotoShortcut.escape:
                     if !isRepeat { slideshow = nil }
@@ -663,6 +672,10 @@ private struct ContentView: View {
                 return true
             }
             switch key {
+            case _ where PhotoShortcut.viewingControlsKeys.contains(key):
+                guard fullScreenIndex != nil, reviewSheet == nil, notice == nil else { return false }
+                if !isRepeat { showsFullScreenControls.toggle() }
+                return true
             case _ where PhotoShortcut.enterKeys.contains(key):
                 guard !showsPreview, !busy, reviewSheet == nil, notice == nil, let selection else { return false }
                 if !isRepeat { openPreview(selection) }
@@ -807,9 +820,9 @@ private struct ContentView: View {
 
     private func fullScreenPreview(at index: Int) -> some View {
         let photo = photos[index]
-        let camera = previewDetails?.id == photo.id
-            ? (previewDetails?.metadata?.cameraModel ?? "не указана")
-            : "—"
+        let hasCurrentDetails = previewDetails?.id == photo.id
+        let metadata = hasCurrentDetails ? previewDetails?.metadata : nil
+        let camera = hasCurrentDetails ? (metadata?.cameraModel ?? "не указана") : "—"
         return VStack(spacing: 0) {
             Group {
                 if rotating {
@@ -821,48 +834,77 @@ private struct ContentView: View {
                         photo: photo, maxPixels: 5120, showsName: false, allowsZoom: true, showsZoomControls: false,
                         usesViewingBackground: false,
                         onDetails: { previewDetails = (photo.id, $0) },
-                        onDisplayed: { markReviewed(photo) }
+                        onDisplayed: { markReviewed(photo) },
+                        onPhotoClick: { showsFullScreenControls.toggle() }
                     )
                     .id(photo.id)
                     .id(previewRevision)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            HStack {
-                Group {
-                    navigationButton(-1)
-                    navigationButton(1)
-                }
-                .disabled(busy)
-                photoCounter
-                favoriteButton(for: photo)
-                    .disabled(busy)
-                Text(photo.name)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .help(photo.name)
-                photoTextCopyMenu(photo)
-                photoTagButton(for: photo)
-                Text("Камера: \(camera)")
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .help("Камера: \(camera)")
-                Spacer()
-                PhotoRotationButtons(onRotate: rotateSelectedPhoto)
-                    .disabled(busy)
-                deleteButton
-                    .disabled(busy)
-                PhotoSlideshowButton(action: prepareSlideshow)
-                    .disabled(!canUseCullingCommands)
-                Button(action: toggleFullScreen) {
-                    Label("Выйти из полноэкранного режима", systemImage: "arrow.down.right.and.arrow.up.left")
-                        .labelStyle(.iconOnly)
-                }
-                .help("Выйти из полноэкранного режима (Esc)")
+            if showsFullScreenControls {
+                fullScreenControls(for: photo, camera: camera, metadata: metadata)
+                    .padding(8)
             }
-            .padding(8)
         }
         .photoViewingBackground(fullScreen: true)
+    }
+
+    private func fullScreenControls(for photo: Photo, camera: String, metadata: PhotoPreviewMetadata?) -> some View {
+        HStack {
+            Group {
+                navigationButton(-1)
+                navigationButton(1)
+            }
+            .disabled(busy)
+            photoCounter
+            favoriteButton(for: photo)
+                .disabled(busy)
+            Text(photo.name)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .help(photo.name)
+            photoTextCopyMenu(photo)
+            photoTagButton(for: photo)
+            Text("Камера: \(camera)")
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .help("Камера: \(camera)")
+            if fullScreenDetailsEnabled {
+                fullScreenDetails(photo, metadata: metadata)
+            }
+            Spacer()
+            Toggle(isOn: $fullScreenDetailsEnabled) {
+                Label("Дополнительные сведения о снимке", systemImage: "info.circle")
+                    .labelStyle(.iconOnly)
+            }
+            .toggleStyle(.button)
+            .help(fullScreenDetailsEnabled ? "Скрыть дополнительные сведения" : "Показать дополнительные сведения")
+            PhotoRotationButtons(onRotate: rotateSelectedPhoto)
+                .disabled(busy)
+            deleteButton
+                .disabled(busy)
+            PhotoSlideshowButton(action: prepareSlideshow)
+                .disabled(!canUseCullingCommands)
+            Button(action: toggleFullScreen) {
+                Label("Выйти из полноэкранного режима", systemImage: "arrow.down.right.and.arrow.up.left")
+                    .labelStyle(.iconOnly)
+            }
+            .help("Выйти из полноэкранного режима (Esc)")
+        }
+    }
+
+    private func fullScreenDetails(_ photo: Photo, metadata: PhotoPreviewMetadata?) -> some View {
+        let focalLength = metadata?.focalLength.map { "\($0.formatted(.number.precision(.fractionLength(0...2)))) мм" }
+        let rating = photo.rating.map { "\($0) ★" } ?? "Без оценки"
+        let details = [metadata?.captureDate, metadata?.resolution, focalLength, rating]
+            .compactMap { $0 }
+            .joined(separator: " · ")
+        return Text(details)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .layoutPriority(1)
+            .help(details)
     }
 
     private func toggleFullScreen() {
@@ -901,6 +943,7 @@ private struct ContentView: View {
             return
         }
         reviewSheet = nil
+        showsSlideshowControls = true
         slideshow = playback
     }
 
@@ -1345,11 +1388,22 @@ private struct ContentView: View {
         .disabled(safeMode || busy || refreshInProgress || targets.isEmpty)
     }
 
+    private struct SidebarScrollRequest: Equatable {
+        let selection: URL?
+        let rows: [URL]
+        let grouped: Bool
+        let displayMode: SidebarDisplayMode
+        let rowSize: SidebarRowSize
+    }
+
     private func photoRows(_ entries: [Photo], stacks: [PhotoEventStack]?,
                            selection highlightedRows: Binding<Set<URL>>) -> some View {
         let selectedIDs = highlightedRows.wrappedValue
         let reopenID = showsPreview ? nil : selection
-        let visibleIDs = Set(entries.map(\.id))
+        let rowIDs = entries.map(\.id)
+        let visibleIDs = Set(rowIDs)
+        let scrollRequest = SidebarScrollRequest(selection: selection, rows: rowIDs, grouped: stacks != nil,
+                                                 displayMode: sidebarDisplayMode, rowSize: sidebarRowSize)
         let previousStackIDs = Set(stacks?.dropFirst().filter { $0.start != nil }.map(\.id) ?? [])
         return ScrollViewReader { proxy in
             List(selection: highlightedRows) {
@@ -1386,22 +1440,14 @@ private struct ContentView: View {
             }
             .listStyle(.sidebar)
             .environment(\.defaultMinListRowHeight, sidebarRowSize.minimumRowHeight)
-            .onAppear {
-                if let selection { proxy.scrollTo(selection) }
-            }
-            .onChange(of: selection) { id in
-                if let id { proxy.scrollTo(id) }
-            }
-            .onChange(of: sidebarDisplayMode) { _ in
-                if let selection { proxy.scrollTo(selection) }
-            }
-            .onChange(of: sidebarRowSize) { _ in
-                if let selection { proxy.scrollTo(selection) }
-            }
-            .onChange(of: entries.map(\.id)) { ids in
-                if let selection, ids.contains(selection) {
-                    proxy.scrollTo(selection)
+            .task(id: scrollRequest) { @MainActor in
+                guard let target = scrollRequest.selection, visibleIDs.contains(target) else { return }
+                // Folder restoration sets the rows and selection together; let List apply the rows first.
+                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                    DispatchQueue.main.async { continuation.resume() }
                 }
+                guard !Task.isCancelled else { return }
+                proxy.scrollTo(target)
             }
         }
     }
@@ -3427,6 +3473,7 @@ struct PhotoPreview: View {
     var onDetails: ((PhotoPreviewMetadata?) -> Void)? = nil
     var onDisplayed: (() -> Void)? = nil
     var comparisonCamera: Binding<PhotoComparisonCamera>? = nil
+    var onPhotoClick: (() -> Void)? = nil
     @State private var image: CGImage?
     @State private var failed = false
 
@@ -3443,7 +3490,7 @@ struct PhotoPreview: View {
                                           favoriteButton: favoriteButton, onRotate: onRotate,
                                           onInfo: onInfo, onRevealInFinder: onRevealInFinder,
                                           onSlideshow: onSlideshow, onFullScreen: onFullScreen,
-                                          removeButton: removeButton)
+                                          removeButton: removeButton, onPhotoClick: onPhotoClick)
                         } else {
                             Image(decorative: image, scale: 1, orientation: .up)
                                 .resizable()
@@ -3500,6 +3547,7 @@ struct PhotoPreviewMetadata: Sendable {
     let resolution: String?
     let cameraModel: String?
     let captureDate: String?
+    let focalLength: Double?
 
     init?(source: CGImageSource) {
         guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any] else { return nil }
@@ -3510,6 +3558,7 @@ struct PhotoPreviewMetadata: Sendable {
         cameraModel = primary.flatMap(PhotoMetadata.cameraModel(in:))
         captureDate = primary.flatMap(PhotoMetadata.captureDate(in:))
             .map { $0.formatted(Date.FormatStyle(date: .numeric, time: .omitted, timeZone: .gmt)) }
+        focalLength = primary.flatMap(PhotoMetadata.focalLength(in:))
     }
 
     private static func resolution(in properties: [String: Any]) -> String? {

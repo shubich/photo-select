@@ -14,11 +14,12 @@ struct ZoomablePhoto: View {
     var onSlideshow: (() -> Void)? = nil
     var onFullScreen: (() -> Void)? = nil
     var removeButton: PhotoRemoveButton? = nil
+    var onPhotoClick: (() -> Void)? = nil
     @State private var request: ZoomRequest?
 
     var body: some View {
         VStack(spacing: 0) {
-            NativePhotoViewport(image: image, name: name, request: request)
+            NativePhotoViewport(image: image, name: name, request: request, onPhotoClick: onPhotoClick)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .photoViewingBackground(enabledForViewport: usesViewingBackground)
             if showsControls { controls.padding(.vertical, 8) }
@@ -143,6 +144,7 @@ private struct NativePhotoViewport: NSViewRepresentable {
     let image: CGImage
     let name: String
     let request: ZoomRequest?
+    let onPhotoClick: (() -> Void)?
 
     final class Coordinator {
         var lastRequest: UUID?
@@ -155,6 +157,7 @@ private struct NativePhotoViewport: NSViewRepresentable {
     }
 
     func updateNSView(_ view: PhotoZoomScrollView, context: Context) {
+        view.onPhotoClick = onPhotoClick
         guard let request, request.id != context.coordinator.lastRequest else { return }
         context.coordinator.lastRequest = request.id
         if let multiplier = request.multiplier {
@@ -165,8 +168,16 @@ private struct NativePhotoViewport: NSViewRepresentable {
     }
 }
 
-private final class PhotoZoomScrollView: NSScrollView {
+private final class PhotoZoomScrollView: NSScrollView, NSGestureRecognizerDelegate {
     private var dragPoint: CGPoint?
+    private lazy var photoClick = NSClickGestureRecognizer(target: self, action: #selector(handlePhotoClick))
+    var onPhotoClick: (() -> Void)? {
+        didSet {
+            if (oldValue == nil) != (onPhotoClick == nil) {
+                photoClick.isEnabled = onPhotoClick != nil
+            }
+        }
+    }
 
     init(image: CGImage, name: String) {
         super.init(frame: .zero)
@@ -186,11 +197,25 @@ private final class PhotoZoomScrollView: NSScrollView {
         reset.numberOfClicksRequired = 2
         photoView.addGestureRecognizer(reset)
         photoView.addGestureRecognizer(NSPanGestureRecognizer(target: self, action: #selector(dragPhoto(_:))))
+        photoClick.delegate = self
+        photoClick.isEnabled = false
+        photoView.addGestureRecognizer(photoClick)
         documentView = photoView
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
+
+    func gestureRecognizer(_ gestureRecognizer: NSGestureRecognizer,
+                           shouldRequireFailureOf otherGestureRecognizer: NSGestureRecognizer) -> Bool {
+        guard gestureRecognizer === photoClick, otherGestureRecognizer.view === photoClick.view else { return false }
+        return otherGestureRecognizer is NSPanGestureRecognizer ||
+            (otherGestureRecognizer as? NSClickGestureRecognizer)?.numberOfClicksRequired == 2
+    }
+
+    @objc private func handlePhotoClick() {
+        onPhotoClick?()
+    }
 
     override func tile() {
         super.tile()

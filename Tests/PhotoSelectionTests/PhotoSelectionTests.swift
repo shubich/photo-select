@@ -735,6 +735,25 @@ final class PhotoSelectionTests: XCTestCase {
         }
     }
 
+    func testFocalLengthReadsActualEXIFMillimetersAndIgnoresMissingOrInvalidValues() throws {
+        try withFolder { folder in
+            let url = try makeImage("focal-length.jpg", in: folder, offset: 0, type: .jpeg, properties: [
+                kCGImagePropertyExifDictionary: [
+                    kCGImagePropertyExifFocalLength: 4.25,
+                    kCGImagePropertyExifFocalLenIn35mmFilm: 26
+                ]
+            ])
+            let source = try XCTUnwrap(CGImageSourceCreateWithURL(url as CFURL, nil))
+            let properties = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any])
+            XCTAssertEqual(PhotoMetadata.focalLength(in: properties), 4.25)
+        }
+        let exif = kCGImagePropertyExifDictionary as String
+        XCTAssertNil(PhotoMetadata.focalLength(in: [exif: [kCGImagePropertyExifFocalLenIn35mmFilm as String: 26]]))
+        for value in [0, -1, Double.infinity] {
+            XCTAssertNil(PhotoMetadata.focalLength(in: [exif: [kCGImagePropertyExifFocalLength as String: value]]))
+        }
+    }
+
     func testPhotoSortReadsCaptureDatesAndPixelCountsAndKeepsMissingDataLast() throws {
         try withFolder { folder in
             let older = try makeImage("wide.jpg", in: folder, offset: 0, type: .jpeg, width: 128, height: 32,

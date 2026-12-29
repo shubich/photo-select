@@ -66,6 +66,7 @@ struct PhotoSlideshowSetup: View {
 
 struct PhotoSlideshowView: View {
     let slideshow: PhotoSlideshow
+    @Binding var showsControls: Bool
     let onReady: (URL) -> Void
     let onElapsed: (Int) -> Void
     let onStep: (Int) -> Void
@@ -76,30 +77,10 @@ struct PhotoSlideshowView: View {
         let timerIndex = slideshow.timerIndex
         let photo = slideshow.photo
         VStack(spacing: 0) {
-            SlideshowViewport(photo: photo, onReady: onReady)
-            HStack {
-                Button { onStep(-1) } label: {
-                    Label("Предыдущий снимок", systemImage: "chevron.left").labelStyle(.iconOnly)
-                }
-                .disabled(!slideshow.hasPrevious)
-                Button(action: onTogglePlayback) {
-                    Label(slideshow.isPlaying ? "Пауза" : "Продолжить",
-                          systemImage: slideshow.isPlaying ? "pause.fill" : "play.fill")
-                        .labelStyle(.iconOnly)
-                }
-                .disabled(!slideshow.hasNext)
-                .help("Пауза или продолжение (пробел)")
-                Button { onStep(1) } label: {
-                    Label("Следующий снимок", systemImage: "chevron.right").labelStyle(.iconOnly)
-                }
-                .disabled(!slideshow.hasNext)
-                Text("\(slideshow.index + 1) из \(slideshow.count)").monospacedDigit().fixedSize()
-                Text(verbatim: photo.name).lineLimit(1).truncationMode(.middle).help(photo.name)
-                Spacer()
-                if !slideshow.hasNext { Text("Последний кадр").foregroundStyle(.secondary) }
-                Button("Завершить", action: onClose).help("Вернуться к отбору (Esc)")
+            SlideshowViewport(photo: photo, onReady: onReady, onPhotoClick: { showsControls.toggle() })
+            if showsControls {
+                controls(for: photo).padding(8)
             }
-            .padding(8)
         }
         .photoViewingBackground(fullScreen: true)
         .task(id: timerIndex) {
@@ -108,6 +89,31 @@ struct PhotoSlideshowView: View {
             guard (try? await Task.sleep(for: .seconds(slideshow.interval.rawValue))) != nil,
                   !Task.isCancelled else { return }
             onElapsed(timerIndex)
+        }
+    }
+
+    private func controls(for photo: Photo) -> some View {
+        HStack {
+            Button { onStep(-1) } label: {
+                Label("Предыдущий снимок", systemImage: "chevron.left").labelStyle(.iconOnly)
+            }
+            .disabled(!slideshow.hasPrevious)
+            Button(action: onTogglePlayback) {
+                Label(slideshow.isPlaying ? "Пауза" : "Продолжить",
+                      systemImage: slideshow.isPlaying ? "pause.fill" : "play.fill")
+                    .labelStyle(.iconOnly)
+            }
+            .disabled(!slideshow.hasNext)
+            .help("Пауза или продолжение (пробел)")
+            Button { onStep(1) } label: {
+                Label("Следующий снимок", systemImage: "chevron.right").labelStyle(.iconOnly)
+            }
+            .disabled(!slideshow.hasNext)
+            Text("\(slideshow.index + 1) из \(slideshow.count)").monospacedDigit().fixedSize()
+            Text(verbatim: photo.name).lineLimit(1).truncationMode(.middle).help(photo.name)
+            Spacer()
+            if !slideshow.hasNext { Text("Последний кадр").foregroundStyle(.secondary) }
+            Button("Завершить", action: onClose).help("Вернуться к отбору (Esc)")
         }
     }
 
@@ -122,6 +128,7 @@ struct PhotoSlideshowView: View {
 
         let photo: Photo
         let onReady: (URL) -> Void
+        let onPhotoClick: () -> Void
         @Environment(\.accessibilityReduceMotion) private var reduceMotion
         @State private var current: Frame?
         @State private var outgoing: Frame?
@@ -134,7 +141,8 @@ struct PhotoSlideshowView: View {
                 ForEach([outgoing, current].compactMap { $0 }) { frame in
                     Group {
                         if let image = frame.image {
-                            ZoomablePhoto(image: image, name: frame.name, showsControls: false, usesViewingBackground: false)
+                            ZoomablePhoto(image: image, name: frame.name, showsControls: false,
+                                          usesViewingBackground: false, onPhotoClick: onPhotoClick)
                         } else {
                             Text("Не удалось показать фото").foregroundStyle(.secondary)
                         }
