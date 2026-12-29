@@ -474,7 +474,7 @@ final class PhotoSelectionTests: XCTestCase {
         }
     }
 
-    func testSimilarGroupRetryExcludesAlreadyMovedPhotos() throws {
+    func testMatchGroupRetryExcludesAlreadyMovedPhotos() throws {
         try withFolder { folder in
             let moved = try makeFile("moved.jpg", in: folder)
             let kept = try makeFile("kept.jpg", in: folder)
@@ -482,9 +482,11 @@ final class PhotoSelectionTests: XCTestCase {
             let group = PhotoGroup(photos: try [moved, kept, failed].map(Photo.init(url:)))
 
             let remaining = try XCTUnwrap(group.removingMovedPhotos([moved]))
-            let retry = try XCTUnwrap(remaining.cleanup(keeping: [kept], for: .similar))
-            XCTAssertEqual(retry.photos.map(\.id), [failed])
-            XCTAssertEqual(retry.retained.map(\.id), [kept])
+            for kind in [MatchKind.duplicates, .similar] {
+                let retry = try XCTUnwrap(remaining.cleanup(keeping: [kept], for: kind))
+                XCTAssertEqual(retry.photos.map(\.id), [failed])
+                XCTAssertEqual(retry.retained.map(\.id), [kept])
+            }
         }
     }
 

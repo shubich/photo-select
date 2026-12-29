@@ -138,7 +138,7 @@ private struct ContentView: View {
             case .cleanup(let plan):
                 CleanupSheet(plan: plan, onConfirm: { confirm(plan) }, onCancel: { reviewSheet = nil })
             case .matches(let kind, let result):
-                MatchReview(kind: kind, result: result, onConfirm: confirm, onCleanGroup: clean,
+                MatchReview(kind: kind, result: result, onCleanGroup: clean,
                             onClose: { reviewSheet = nil })
             case .integrity(let result):
                 IntegrityReview(result: result, onConfirm: confirm, onClose: { reviewSheet = nil })
@@ -253,35 +253,13 @@ private struct ContentView: View {
             }
             Divider()
             VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 8) {
-                    sidebarHeader(.folder) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(folder?.lastPathComponent ?? "Фотоотбор")
-                                .font(.headline)
-                                .lineLimit(1)
-                            Text("Фото: \(photos.count)  ·  Оставить: \(keptCount)")
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    if let folder {
-                        Button {
-                            Task { await refreshFolder(folder) }
-                        } label: {
-                            Group {
-                                if refreshInProgress {
-                                    ProgressView()
-                                        .controlSize(.small)
-                                } else {
-                                    Image(systemName: "arrow.clockwise")
-                                }
-                            }
-                            .frame(width: 24, height: 24)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(refreshInProgress)
-                        .help("Обновить список фотографий")
-                        .accessibilityLabel(refreshInProgress ? "Обновляем список фотографий" : "Обновить список фотографий")
+                sidebarHeader(.folder, refreshURL: folder) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(folder?.lastPathComponent ?? "Фотоотбор")
+                            .font(.headline)
+                            .lineLimit(1)
+                        Text("Фото: \(photos.count)  ·  Оставить: \(keptCount)")
+                            .foregroundStyle(.secondary)
                     }
                 }
                 HStack {
@@ -318,8 +296,12 @@ private struct ContentView: View {
         .disabled(busy)
     }
 
-    private func sidebarHeader<Title: View>(_ section: SidebarSection, @ViewBuilder title: () -> Title) -> some View {
+    private func sidebarHeader<Title: View>(
+        _ section: SidebarSection, refreshURL: URL? = nil, @ViewBuilder title: () -> Title
+    ) -> some View {
         let expanded = sidebarExpanded && sidebarSection == section
+        let iconSize: CGFloat = 24
+        let refreshSlot = iconSize + 8
         return Button {
             if sidebarSection == section {
                 sidebarExpanded.toggle()
@@ -331,9 +313,11 @@ private struct ContentView: View {
         } label: {
             HStack {
                 title()
+                    .padding(.trailing, refreshURL == nil ? 0 : refreshSlot)
                 Spacer(minLength: 4)
                 Image(systemName: expanded ? "chevron.down" : "chevron.right")
                     .foregroundStyle(.secondary)
+                    .frame(width: iconSize, height: iconSize)
                     .accessibilityHidden(true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -341,6 +325,29 @@ private struct ContentView: View {
         }
         .buttonStyle(.plain)
         .accessibilityValue(expanded ? "Раскрыто" : "Свёрнуто")
+        .overlay(alignment: .trailing) {
+            if let refreshURL {
+                Button {
+                    Task { await refreshFolder(refreshURL) }
+                } label: {
+                    Group {
+                        if refreshInProgress {
+                            ProgressView()
+                                .controlSize(.small)
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                        }
+                    }
+                    .frame(width: iconSize, height: iconSize)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(refreshInProgress)
+                .help("Обновить список фотографий")
+                .accessibilityLabel(refreshInProgress ? "Обновляем список фотографий" : "Обновить список фотографий")
+                .padding(.trailing, refreshSlot)
+            }
+        }
     }
 
     private func photoList(_ entries: [Photo]) -> some View {
@@ -998,13 +1005,7 @@ struct CleanupPlan: Sendable {
             : "В Корзину попадёт только текущий снимок."
     }
 
-    init(matchBatches: [TrashBatch]) {
-        batches = matchBatches
-        let retained = matchBatches.reduce(0) { $0 + $1.retained.count }
-        explanation = "В список вошли только снимки из добавленных групп. В этих группах останется фото: \(retained)."
-    }
-
-    init(similarGroup batch: TrashBatch) {
+    init(matchGroup batch: TrashBatch) {
         batches = [batch]
         explanation = "В список вошли неотмеченные снимки текущей группы. В группе останется фото: \(batch.retained.count)."
     }

@@ -5,13 +5,11 @@ import SwiftUI
 struct MatchReview: View {
     let kind: MatchKind
     let result: MatchResult
-    let onConfirm: (CleanupPlan) -> Void
     let onCleanGroup: (CleanupPlan) async -> CleanupResult
     let onClose: () -> Void
 
     @State private var groupIndex = 0
-    @State private var selections: [URL: Set<URL>] = [:]
-    @State private var staged: [URL: TrashBatch] = [:]
+    @State private var selection: Set<URL>?
     @State private var plan: CleanupPlan?
     @State private var enlargedIndex: Int?
     @State private var cleaningGroup = false
@@ -98,7 +96,7 @@ struct MatchReview: View {
 
     private func groupContent(_ group: PhotoGroup, id: URL) -> some View {
         let protected = group.protectedIDs
-        let kept = selections[id] ?? group.initialSelection(for: kind)
+        let kept = selection ?? group.initialSelection(for: kind)
         let batch = group.cleanup(keeping: kept, for: kind)
         return VStack(alignment: .leading, spacing: 12) {
             Text(instructions)
@@ -115,23 +113,7 @@ struct MatchReview: View {
                 .foregroundStyle(.secondary)
             }
             HStack {
-                if kind == .similar {
-                    Text("Группа \(groupIndex + 1) из \(result.groups.count) · фото: \(group.photos.count)")
-                } else {
-                    Button { groupIndex -= 1 } label: { Image(systemName: "chevron.left") }
-                        .accessibilityLabel("Предыдущая группа")
-                        .disabled(groupIndex == 0)
-                    Picker("Группа", selection: $groupIndex) {
-                        ForEach(result.groups.indices, id: \.self) { index in
-                            let count = result.groups[index].photos.count
-                            Text("\(index + 1) из \(result.groups.count) · фото: \(count)").tag(index)
-                        }
-                    }
-                    .fixedSize()
-                    Button { groupIndex += 1 } label: { Image(systemName: "chevron.right") }
-                        .accessibilityLabel("Следующая группа")
-                        .disabled(groupIndex == result.groups.count - 1)
-                }
+                Text("Группа \(groupIndex + 1) из \(result.groups.count) · фото: \(group.photos.count)")
                 Spacer()
                 Text("Оставить: \(kept.count)").foregroundStyle(.secondary)
             }
@@ -148,8 +130,7 @@ struct MatchReview: View {
                                     updated.insert(photo.id)
                                 }
                                 if updated != kept {
-                                    selections[id] = updated
-                                    staged.removeValue(forKey: id)
+                                    selection = updated
                                 }
                             }
                             .disabled(kind == .duplicates && !protected.isEmpty)
@@ -167,36 +148,18 @@ struct MatchReview: View {
             }
             .id(id)
             HStack {
-                if kind == .similar {
-                    Button("Пропустить группу") { advanceGroup() }
-                    Spacer()
-                    Button("Закрыть", action: onClose).keyboardShortcut(.cancelAction)
-                    Button("Проверить лишние снимки (\(batch?.photos.count ?? 0))") {
-                        if let batch { plan = CleanupPlan(similarGroup: batch) }
-                    }
-                    .disabled(batch == nil)
-                } else {
-                    if staged[id] != nil {
-                        Button("Убрать группу из списка") { staged.removeValue(forKey: id) }
-                    } else {
-                        Button("Добавить лишние фото (\(batch?.photos.count ?? 0))") {
-                            if let batch { staged[id] = batch }
-                        }
-                        .disabled(batch == nil)
-                    }
-                    Spacer()
-                    Button("Закрыть", action: onClose).keyboardShortcut(.cancelAction)
-                    Button("Проверить список (\(staged.values.reduce(0) { $0 + $1.photos.count }))") {
-                        plan = CleanupPlan(matchBatches: result.groups.compactMap { staged[$0.id] })
-                    }
-                    .disabled(staged.isEmpty)
+                Button("Пропустить группу") { advanceGroup() }
+                Spacer()
+                Button("Закрыть", action: onClose).keyboardShortcut(.cancelAction)
+                Button("Проверить лишние снимки (\(batch?.photos.count ?? 0))") {
+                    if let batch { plan = CleanupPlan(matchGroup: batch) }
                 }
+                .disabled(batch == nil)
             }
         }
     }
 
     private func confirm(_ plan: CleanupPlan) {
-        guard kind == .similar else { onConfirm(plan); return }
         guard !cleaningGroup else { return }
         self.plan = nil
         cleaningGroup = true
@@ -215,7 +178,7 @@ struct MatchReview: View {
     }
 
     private func advanceGroup() {
-        selections.removeValue(forKey: result.groups[groupIndex].id)
+        selection = nil
         partiallyCleanedGroup = nil
         groupFailure = nil
         groupIndex += 1
@@ -224,7 +187,7 @@ struct MatchReview: View {
     private var instructions: String {
         switch kind {
         case .duplicates:
-            return "Файлы совпадают побайтно. Выберите одну копию. Снимки, уже отмеченные «Оставить», защищены."
+            return "Файлы совпадают побайтно. Выберите одну копию и проверьте лишние снимки. После подтверждения откроется следующая группа. Пометки «Оставить» защищены."
         case .similar:
             return "Отметьте лучшие снимки, затем проверьте лишние в этой группе. После подтверждения откроется следующая группа. Пометки «Оставить» защищены."
         }
