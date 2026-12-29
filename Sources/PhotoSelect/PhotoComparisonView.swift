@@ -1,4 +1,5 @@
 import AppKit
+import ImageIO
 import PhotoSelection
 import SwiftUI
 
@@ -8,9 +9,13 @@ struct PhotoComparisonView: View {
     let onSwap: () -> Void
     let onClose: () -> Void
     var showsQuality = false
+    @AppStorage(ComparisonSettings.differenceEnabledKey) private var differenceEnabled = true
+    @State private var showsDifference = false
     @State private var camera = PhotoComparisonCamera()
+    @State private var difference: (request: DifferenceRequest, result: Result<PhotoDifference.Images, Error>)?
 
     var body: some View {
+        let request = differenceEnabled && showsDifference ? DifferenceRequest(comparison) : nil
         VStack(spacing: 12) {
             HStack {
                 Text("Сравнение снимков").font(.headline)
@@ -22,15 +27,21 @@ struct PhotoComparisonView: View {
                 zoomButton("Увеличить оба снимка", icon: "plus.magnifyingglass", by: 1.5)
                     .disabled(camera.zoom >= 5)
                 Spacer()
+                if differenceEnabled {
+                    Toggle("Разница", isOn: $showsDifference)
+                        .toggleStyle(.button)
+                        .help("Подсветить отличия поверх эталона")
+                }
                 Button("Готово", action: onClose)
             }
             HStack(spacing: 12) {
-                pane(comparison.reference) {
-                    Label("Эталон", systemImage: "pin.fill").font(.headline)
+                pane(comparison.reference, request: request, isReference: true) {
+                    Label(request == nil ? "Эталон" : "Разница на эталоне", systemImage: "pin.fill")
+                        .font(.headline)
                     Spacer()
                 }
                 Divider()
-                pane(comparison.candidate) {
+                pane(comparison.candidate, request: request, isReference: false) {
                     Text("Кадр для сравнения").font(.headline)
                     Spacer()
                     Button("Сделать эталоном", action: onSwap)
@@ -38,15 +49,37 @@ struct PhotoComparisonView: View {
                     navigationButton(1)
                 }
             }
-            Text("Стрелки меняют правый кадр. Колёсико или щипок меняют масштаб обоих снимков. Перетаскивайте фото, чтобы сравнить детали.")
+            Text(request == nil
+                 ? "Стрелки меняют правый кадр. Колёсико или щипок меняют масштаб обоих снимков. Перетаскивайте фото, чтобы сравнить детали."
+                 : "Оранжевым выделены отличия. Кадры совмещаются по центру без выравнивания по деталям; сдвиг камеры тоже даст подсветку.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(16)
         .frame(minWidth: 850, minHeight: 400)
+        .onChange(of: differenceEnabled) { enabled in
+            if !enabled { showsDifference = false }
+        }
+        .task(id: request) {
+            guard !Task.isCancelled else { return }
+            guard let request else {
+                difference = nil
+                return
+            }
+            let worker = Task.detached(priority: .userInitiated) { try request.render() }
+            let result = await withTaskCancellationHandler {
+                await worker.result
+            } onCancel: {
+                worker.cancel()
+            }
+            guard !Task.isCancelled else { return }
+            difference = (request, result)
+        }
     }
 
-    private func pane(_ photo: Photo, @ViewBuilder controls: () -> some View) -> some View {
+    private func pane(_ photo: Photo, request: DifferenceRequest?, isReference: Bool,
+                      @ViewBuilder controls: () -> some View) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(content: controls)
                 .frame(minHeight: 24)
@@ -55,8 +88,7 @@ struct PhotoComparisonView: View {
                 .truncationMode(.middle)
                 .help(photo.name)
                 .foregroundStyle(.secondary)
-            PhotoPreview(photo: photo, maxPixels: 3200, showsName: false, comparisonCamera: $camera)
-                .id(photo.id)
+            comparisonImage(photo, request: request, isReference: isReference)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             if showsQuality {
                 ComparisonQualityDetails(photo: photo)
@@ -67,6 +99,40 @@ struct PhotoComparisonView: View {
         .frame(minWidth: 0, maxWidth: .infinity)
     }
 
+    @ViewBuilder
+    private func comparisonImage(_ photo: Photo, request: DifferenceRequest?, isReference: Bool) -> some View {
+        if let request {
+            if let difference, difference.request == request {
+                switch difference.result {
+                case .success(let images):
+                    PhotoComparisonViewport(image: isReference ? images.overlay : images.candidate,
+                                            name: isReference ? "Разница на эталоне: \(photo.name)" : photo.name,
+                                            camera: $camera)
+                        .id(request)
+                case .failure(let error):
+                    if isReference {
+                        Text(error.localizedDescription)
+                            .multilineTextAlignment(.center)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        originalPreview(photo)
+                    }
+                }
+            } else if isReference {
+                ProgressView("Вычисляем разницу…")
+            } else {
+                ProgressView()
+            }
+        } else {
+            originalPreview(photo)
+        }
+    }
+
+    private func originalPreview(_ photo: Photo) -> some View {
+        PhotoPreview(photo: photo, maxPixels: 3200, showsName: false, comparisonCamera: $camera)
+            .id(photo.id)
+    }
+
     private func zoomButton(_ title: String, icon: String, by multiplier: CGFloat) -> some View {
         Button {
             camera.magnify(by: multiplier)
@@ -74,6 +140,41 @@ struct PhotoComparisonView: View {
             Label(title, systemImage: icon).labelStyle(.iconOnly)
         }
         .help(title)
+    }
+
+    private struct DifferenceRequest: Hashable, Sendable {
+        private let reference: PhotoSortMetadata.Key
+        private let candidate: PhotoSortMetadata.Key
+        private let referenceTurns: Int
+        private let candidateTurns: Int
+
+        init(_ comparison: PhotoComparison) {
+            reference = .init(comparison.reference)
+            candidate = .init(comparison.candidate)
+            referenceTurns = comparison.reference.previewQuarterTurns
+            candidateTurns = comparison.candidate.previewQuarterTurns
+        }
+
+        func render() throws -> PhotoDifference.Images {
+            let baseline = try load(reference.photo)
+            let other = try load(candidate.photo)
+            return try PhotoDifference.render(reference: baseline, candidate: other)
+        }
+
+        private func load(_ photo: Photo) throws -> CGImage {
+            try Task.checkCancellation()
+            guard let source = CGImageSourceCreateWithURL(photo.url as CFURL, nil),
+                  let image = decodePhotoThumbnail(from: source, at: 0, maxPixels: PhotoDifference.maximumEdge,
+                                                   quarterTurns: photo.previewQuarterTurns) else {
+                throw UnreadablePhoto(name: photo.name)
+            }
+            return image
+        }
+
+        private struct UnreadablePhoto: LocalizedError {
+            let name: String
+            var errorDescription: String? { "Не удалось загрузить «\(name)» для наложения." }
+        }
     }
 
     private func navigationButton(_ direction: Int) -> some View {

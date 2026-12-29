@@ -88,6 +88,62 @@ final class PhotoSelectionTests: XCTestCase {
         }
     }
 
+    func testDifferenceHighlightsOnlyChangedPixelsAndKeepsCandidateVisible() throws {
+        let reference = try differenceFixture(width: 8, height: 6)
+        let candidate = try differenceFixture(width: 8, height: 6, change: CGRect(x: 3, y: 4, width: 1, height: 1))
+        let identical = try PhotoDifference.render(reference: reference, candidate: reference)
+        let result = try PhotoDifference.render(reference: reference, candidate: candidate)
+        let changed = try differencePixel(result.overlay, x: 3, row: 1)
+        let unchanged = try differencePixel(result.overlay, x: 3, row: 2)
+
+        XCTAssertEqual(try differencePixel(identical.overlay, x: 3, row: 1), unchanged)
+        XCTAssertEqual(unchanged[0], unchanged[1])
+        XCTAssertEqual(unchanged[1], unchanged[2])
+        XCTAssertGreaterThan(changed[0], changed[1])
+        XCTAssertGreaterThan(changed[1], changed[2])
+        XCTAssertEqual(try differencePixel(result.candidate, x: 3, row: 1), [0, 0, 255])
+    }
+
+    func testDifferenceCentersDifferentAspectRatiosWithoutStretching() throws {
+        let landscape = try differenceFixture(width: 8, height: 4)
+        let portrait = try differenceFixture(width: 2, height: 4)
+        let result = try PhotoDifference.render(reference: landscape, candidate: portrait)
+
+        XCTAssertEqual(result.overlay.width, 8)
+        XCTAssertEqual(result.overlay.height, 8)
+        XCTAssertEqual(result.candidate.width, result.overlay.width)
+        XCTAssertEqual(result.candidate.height, result.overlay.height)
+        let corner = try differencePixel(result.overlay, x: 0, row: 0)
+        let overlap = try differencePixel(result.overlay, x: 3, row: 3)
+        let landscapeOnly = try differencePixel(result.overlay, x: 0, row: 3)
+        let portraitOnly = try differencePixel(result.overlay, x: 3, row: 0)
+        XCTAssertEqual(corner[0], corner[2])
+        XCTAssertEqual(overlap[0], overlap[2])
+        XCTAssertGreaterThan(landscapeOnly[0], landscapeOnly[2])
+        XCTAssertGreaterThan(portraitOnly[0], portraitOnly[2])
+    }
+
+    private func differenceFixture(width: Int, height: Int, change: CGRect? = nil) throws -> CGImage {
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let raster = try XCTUnwrap(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                            bytesPerRow: 0, space: space,
+                                            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue |
+                                                CGBitmapInfo.byteOrder32Big.rawValue))
+        raster.setFillColor(red: 0.5, green: 0.5, blue: 0.5, alpha: 1)
+        raster.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        if let change {
+            raster.setFillColor(red: 0, green: 0, blue: 1, alpha: 1)
+            raster.fill(change)
+        }
+        return try XCTUnwrap(raster.makeImage())
+    }
+
+    private func differencePixel(_ image: CGImage, x: Int, row: Int) throws -> [UInt8] {
+        let data = try XCTUnwrap(image.dataProvider?.data) as Data
+        let offset = row * image.bytesPerRow + x * 4
+        return Array(data[offset..<(offset + 3)])
+    }
+
     func testComparisonCameraKeepsCursorAnchorAndSharesFramingAcrossAspectRatios() {
         let viewport = CGRect(x: 0, y: 0, width: 400, height: 400)
         let landscape = CGSize(width: 800, height: 400)

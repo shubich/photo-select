@@ -61,6 +61,7 @@ private enum AppData {
         try journal.reset()
         let keys = [favoritePathsKey, recentFolderPathsKey, overviewZoomKey, legacyTileWidthKey,
                     sidebarSearchEnabledKey, subfolderBrowsingEnabledKey, SidebarDisplayMode.storageKey,
+                    ComparisonSettings.differenceEnabledKey,
                     CleanupProtectionSettings.enabledKey, CleanupProtectionSettings.thresholdKey,
                     RemovalSettings.folderPathKey, FileSafetySettings.safeModeKey, FileSafetySettings.savesRotationKey]
         for key in keys { UserDefaults.standard.removeObject(forKey: key) }
@@ -71,6 +72,10 @@ private enum SidebarDisplayMode: String {
     case names, thumbnails
 
     static let storageKey = "sidebarDisplayMode"
+}
+
+enum ComparisonSettings {
+    static let differenceEnabledKey = "comparisonDifferenceEnabled"
 }
 
 private enum CleanupProtectionSettings {
@@ -103,6 +108,7 @@ private struct PhotoSelectSettings: View {
     @AppStorage(SidebarDisplayMode.storageKey) private var sidebarDisplayMode: SidebarDisplayMode = .names
     @AppStorage(AppData.sidebarSearchEnabledKey) private var sidebarSearchEnabled = true
     @AppStorage(AppData.subfolderBrowsingEnabledKey) private var subfolderBrowsingEnabled = true
+    @AppStorage(ComparisonSettings.differenceEnabledKey) private var differenceEnabled = true
     @AppStorage(CleanupProtectionSettings.enabledKey) private var cleanupProtectionEnabled = true
     @AppStorage(CleanupProtectionSettings.thresholdKey) private var cleanupProtectionThreshold =
         SelectionCleanupChallenge.minimumThreshold
@@ -119,6 +125,7 @@ private struct PhotoSelectSettings: View {
                 .labelsHidden()
                 Toggle("Показывать строку поиска по фото", isOn: $sidebarSearchEnabled)
                 Toggle("Разрешить просмотр подпапок", isOn: $subfolderBrowsingEnabled)
+                Toggle("Разрешить наложение «Разница» в сравнении", isOn: $differenceEnabled)
             }
             Divider()
             VStack(alignment: .leading, spacing: 6) {
