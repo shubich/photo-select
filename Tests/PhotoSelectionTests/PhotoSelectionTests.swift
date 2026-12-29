@@ -432,6 +432,41 @@ final class PhotoSelectionTests: XCTestCase {
         }
     }
 
+    func testPhotoSearchCombinesNameCameraLensDateAndFormat() throws {
+        try withFolder { folder in
+            let url = try makeImage("Café.jpg", in: folder, offset: 0, type: .jpeg, properties: [
+                kCGImagePropertyTIFFDictionary: [
+                    kCGImagePropertyTIFFMake: "Canon",
+                    kCGImagePropertyTIFFModel: "EOS R5",
+                ],
+                kCGImagePropertyExifDictionary: [
+                    kCGImagePropertyExifLensModel: "RF 24-70mm F2.8",
+                    kCGImagePropertyExifDateTimeOriginal: "2026:12:29 00:05:00",
+                ],
+            ])
+            let photo = try Photo(url: url)
+            let metadata = PhotoSortMetadata(photo: photo)
+            for query in ["  cafe  ", "canon eos r5", "24-70", "2026-12", "2026-12-29", "jpeg",
+                          "cafe R5 24-70 2026-12 JPEG"] {
+                XCTAssertTrue(PhotoSearchQuery(query).matches(photo, metadata: metadata), query)
+            }
+            for query in ["Canon 2025", "Nikon JPEG", "70-200", "PNG"] {
+                XCTAssertFalse(PhotoSearchQuery(query).matches(photo, metadata: metadata), query)
+            }
+        }
+    }
+
+    func testPhotoSearchStillMatchesNameWhenMetadataIsUnavailable() throws {
+        try withFolder { folder in
+            let photo = try Photo(url: makeFile("broken.PNG", in: folder))
+            let metadata = PhotoSortMetadata(photo: photo)
+            XCTAssertTrue(PhotoSearchQuery("broken png").matches(photo, metadata: metadata))
+            XCTAssertFalse(PhotoSearchQuery("broken Canon").matches(photo, metadata: metadata))
+            XCTAssertTrue(PhotoSearchQuery(" \n\t ").isEmpty)
+            XCTAssertTrue(PhotoSearchQuery("").matches(photo, metadata: nil))
+        }
+    }
+
     func testFolderLoadsOnlyVisibleTopLevelImageFilesInNaturalOrder() throws {
         try withFolder { folder in
             let second = try makeFile("photo2.jpg", in: folder)

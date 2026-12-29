@@ -33,9 +33,10 @@ struct WindowKeyMonitor: NSViewRepresentable {
             guard window != nil else { return }
             // Handle shortcuts before the focused list or scroll view consumes them.
             monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-                guard let self, let window = self.window, event.window === window else { return event }
+                guard let self, let window = self.window, event.window === window,
+                      !(window.firstResponder is NSTextView) else { return event }
                 let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
-                if modifiers == .command, !(window.firstResponder is NSTextView),
+                if modifiers == .command,
                    [event.characters, event.charactersIgnoringModifiers].contains(where: {
                        $0?.lowercased() == "c" || $0?.lowercased() == "с"
                    }), self.copy?() == true {

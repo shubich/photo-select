@@ -34,6 +34,7 @@ private enum AppData {
     static let recentFolderPathsKey = "recentPhotoFolderPaths"
     static let overviewZoomKey = "photoOverviewZoom"
     static let legacyTileWidthKey = "photoOverviewTileWidth"
+    static let sidebarSearchEnabledKey = "sidebarSearchEnabled"
 
     private static var directory: URL {
         URL.applicationSupportDirectory
@@ -49,7 +50,8 @@ private enum AppData {
     static func reset() throws {
         try progress.reset()
         try journal.reset()
-        let keys = [favoritePathsKey, recentFolderPathsKey, overviewZoomKey, legacyTileWidthKey, SidebarDisplayMode.storageKey,
+        let keys = [favoritePathsKey, recentFolderPathsKey, overviewZoomKey, legacyTileWidthKey,
+                    sidebarSearchEnabledKey, SidebarDisplayMode.storageKey,
                     CleanupProtectionSettings.enabledKey, CleanupProtectionSettings.thresholdKey,
                     RemovalSettings.folderPathKey, FileSafetySettings.safeModeKey, FileSafetySettings.savesRotationKey]
         for key in keys { UserDefaults.standard.removeObject(forKey: key) }
@@ -90,6 +92,7 @@ private struct PhotoSelectSettings: View {
     @AppStorage(FileSafetySettings.savesRotationKey) private var savesRotation = true
     @AppStorage(RemovalSettings.folderPathKey) private var removalFolderPath = ""
     @AppStorage(SidebarDisplayMode.storageKey) private var sidebarDisplayMode: SidebarDisplayMode = .names
+    @AppStorage(AppData.sidebarSearchEnabledKey) private var sidebarSearchEnabled = true
     @AppStorage(CleanupProtectionSettings.enabledKey) private var cleanupProtectionEnabled = true
     @AppStorage(CleanupProtectionSettings.thresholdKey) private var cleanupProtectionThreshold =
         SelectionCleanupChallenge.minimumThreshold
@@ -104,11 +107,12 @@ private struct PhotoSelectSettings: View {
                 }
                 .pickerStyle(.radioGroup)
                 .labelsHidden()
+                Toggle("Показывать строку поиска по фото", isOn: $sidebarSearchEnabled)
             }
             Divider()
             VStack(alignment: .leading, spacing: 6) {
                 Toggle("Безопасный режим", isOn: $safeMode)
-                Text("Отключает отбор на удаление, поиск и операции с файлами, кроме поворота. Оценки остаются доступны.")
+                Text("Отключает отбор на удаление, проверки через «Найти…» и операции с файлами, кроме поворота. Не влияет на строку поиска и оценки.")
                     .foregroundStyle(.secondary)
                 Toggle("Сохранять поворот в файл", isOn: $savesRotation)
                 Text("Если выключено, поворот виден только в приложении до смены папки или выхода.")
@@ -237,10 +241,10 @@ private struct ContentView: View {
     private enum CleanupScope: CaseIterable {
         case folder, currentSection
 
-        func title(in section: SidebarSection) -> String {
+        func title(in section: SidebarSection, searching: Bool) -> String {
             switch self {
             case .folder: return "Вся папка"
-            case .currentSection: return section == .favorites ? "Избранное" : "По фильтру"
+            case .currentSection: return searching ? "По поиску" : section == .favorites ? "Избранное" : "По фильтру"
             }
         }
     }
@@ -252,6 +256,7 @@ private struct ContentView: View {
     }
 
     @AppStorage(SidebarDisplayMode.storageKey) private var sidebarDisplayMode: SidebarDisplayMode = .names
+    @AppStorage(AppData.sidebarSearchEnabledKey) private var sidebarSearchEnabled = true
     @AppStorage(AppData.overviewZoomKey) private var photoOverviewZoom = defaultOverviewZoom
     @AppStorage(CleanupProtectionSettings.enabledKey) private var cleanupProtectionEnabled = true
     @AppStorage(CleanupProtectionSettings.thresholdKey) private var cleanupProtectionThreshold =
@@ -272,6 +277,7 @@ private struct ContentView: View {
     @State private var sidebarSection: SidebarSection = .folder
     @State private var sidebarExpanded = true
     @State private var filter: PhotoFilter = .all
+    @State private var searchText = ""
     @State private var sort = PhotoSort()
     @State private var sortMetadata: [PhotoSortMetadata.Key: PhotoSortMetadata] = [:]
     @State private var eventGrouping = PhotoEventGrouping()
@@ -310,11 +316,21 @@ private struct ContentView: View {
     private var selection: URL? { listSelection.preview }
     private var selectedIndex: Int? { photos.firstIndex { $0.id == selection } }
     private var favoritePhotos: [Photo] { photos.filter { favoritePaths.contains($0.url.path) } }
+    private var searchQuery: PhotoSearchQuery { PhotoSearchQuery(sidebarSearchEnabled ? searchText : "") }
+    private var searching: Bool { !searchQuery.isEmpty }
+    private var waitingForSearch: Bool { searching && readingSortMetadata }
+    private var searchEmptyMessage: LocalizedStringKey { waitingForSearch ? "Читаем метаданные…" : "Нет совпадений" }
     private var browsePhotos: [Photo] {
-        if sidebarSection == .favorites { return favoritePhotos }
-        if let eventStacks { return filteredFolderPhotos(eventStacks.flatMap(\.photos)) }
-        let entries = filteredFolderPhotos(photos)
+        if sidebarSection == .favorites { return filteredBySearch(favoritePhotos) }
+        if let eventStacks { return filteredBySearch(filteredFolderPhotos(eventStacks.flatMap(\.photos))) }
+        let entries = filteredBySearch(filteredFolderPhotos(photos))
         return sort == PhotoSort() ? entries : sort.sorted(entries, metadata: sortMetadata)
+    }
+    private func filteredBySearch(_ entries: [Photo]) -> [Photo] {
+        let query = searchQuery
+        guard !query.isEmpty else { return entries }
+        guard !readingSortMetadata else { return [] }
+        return entries.filter { query.matches($0, metadata: sortMetadata[.init($0)]) }
     }
     private func filteredFolderPhotos(_ entries: [Photo]) -> [Photo] {
         filter == .all ? entries : entries.filter { photo in
@@ -323,10 +339,11 @@ private struct ContentView: View {
         }
     }
     private var selectedPhotos: [Photo] { listSelection.photos(in: browsePhotos) }
+    private var needsPhotoMetadata: Bool { searching || eventGrouping.isEnabled || sort.field.needsMetadata }
     private var sortMetadataKeys: [PhotoSortMetadata.Key] {
-        eventGrouping.isEnabled || sort.field.needsMetadata ? photos.map(PhotoSortMetadata.Key.init) : []
+        needsPhotoMetadata ? photos.map(PhotoSortMetadata.Key.init) : []
     }
-    private var readingSortMetadata: Bool { sortMetadataKeys.contains { sortMetadata[$0] == nil } }
+    private var readingSortMetadata: Bool { needsPhotoMetadata && photos.contains { sortMetadata[.init($0)] == nil } }
     private var eventStacks: [PhotoEventStack]? {
         guard eventGrouping.isEnabled, !readingSortMetadata else { return nil }
         return eventGrouping.stacks(photos, metadata: sortMetadata)
@@ -337,8 +354,8 @@ private struct ContentView: View {
         let scope: [Photo]
         switch (cleanupScope, sidebarSection) {
         case (.folder, _): scope = photos
-        case (.currentSection, .favorites): scope = favoritePhotos
-        case (.currentSection, .folder): scope = photos.filter(filter.includes)
+        case (.currentSection, .favorites): scope = filteredBySearch(favoritePhotos)
+        case (.currentSection, .folder): scope = filteredBySearch(photos.filter(filter.includes))
         }
         return activeRule.candidates(in: scope, includingUnreviewed: includeUnreviewed)
     }
@@ -354,7 +371,7 @@ private struct ContentView: View {
         return PhotoFolderProgress(photos: photos, selection: selection, showsPreview: isPreviewOpen,
                                    eventGrouping: eventGrouping)
     }
-    private var showsPreview: Bool { isPreviewOpen && selectedIndex != nil }
+    private var showsPreview: Bool { isPreviewOpen && !waitingForSearch && selectedIndex != nil }
     private var fullScreenIndex: Int? {
         isFullScreen && showsPreview && !loading && scanActivity == nil ? selectedIndex : nil
     }
@@ -372,6 +389,12 @@ private struct ContentView: View {
         }
         .background(WindowFullScreen(isFullScreen: $isFullScreen, request: fullScreenRequest))
         .task(id: sortMetadataKeys) { await loadSortMetadata() }
+        .onChange(of: sidebarSearchEnabled) { enabled in
+            if !enabled { setSearchText("") }
+        }
+        .onChange(of: waitingForSearch) { waiting in
+            if !waiting && searching { reconcileSearchSelection() }
+        }
         .onChange(of: currentProgress) { progress in
             if let progress { saveProgress(progress) }
         }
@@ -603,6 +626,9 @@ private struct ContentView: View {
         let folderExpanded = sidebarExpanded && sidebarSection == .folder
         let controlSpacing: CGFloat = 6
         return VStack(alignment: .leading, spacing: 0) {
+            if folder != nil && sidebarSearchEnabled {
+                searchControls.padding([.horizontal, .top], 12)
+            }
             sidebarHeader(.favorites) {
                 Label("Избранное (\(favorites.count))", systemImage: "star.fill")
                     .fontWeight(.semibold)
@@ -611,7 +637,7 @@ private struct ContentView: View {
             .padding(.bottom, favoritesExpanded ? controlSpacing : 12)
             .disabled(folder == nil)
             if favoritesExpanded {
-                photoList(favorites, emptyMessage: "В этой папке пока нет избранных снимков")
+                photoList(browsePhotos, emptyMessage: searching ? searchEmptyMessage : "В этой папке пока нет избранных снимков")
             }
             Divider()
             VStack(alignment: .leading, spacing: controlSpacing) {
@@ -637,8 +663,8 @@ private struct ContentView: View {
                         Button("Повреждённые снимки", action: scanIntegrity)
                     }
                     .disabled(safeMode || photos.isEmpty)
-                    .help(safeMode ? "Поиск недоступен в безопасном режиме"
-                          : "Поиск по всей открытой папке, независимо от фильтра")
+                    .help(safeMode ? "Проверки недоступны в безопасном режиме"
+                          : "Проверки по всей открытой папке, независимо от фильтра и поиска в списке")
                     Menu("Действия…") {
                         Button("Переименовать файлы…", action: prepareRename)
                             .disabled(safeMode || photos.isEmpty)
@@ -663,7 +689,8 @@ private struct ContentView: View {
             .padding([.horizontal, .top], 12)
             .padding(.bottom, folderExpanded && folder != nil ? controlSpacing : 12)
             if folderExpanded {
-                photoList(browsePhotos, emptyMessage: filter == .all ? nil : "Нет фото по этому фильтру")
+                photoList(browsePhotos, emptyMessage: searching ? searchEmptyMessage
+                          : filter == .all ? nil : "Нет фото по этому фильтру")
             } else if !sidebarExpanded {
                 Spacer(minLength: 0)
             }
@@ -671,6 +698,37 @@ private struct ContentView: View {
         .font(.body)
         .controlSize(.regular)
         .disabled(busy)
+    }
+
+    private var searchControls: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            PhotoSearchField(text: Binding(get: { searchText }, set: setSearchText))
+                .frame(maxWidth: .infinity)
+            Group {
+                if searchText.isEmpty {
+                    Text("Например: IMG_123, Canon JPEG, 24-70, 2026-12")
+                } else if waitingForSearch {
+                    Text("Читаем метаданные…")
+                } else {
+                    Text("Найдено: \(browsePhotos.count)")
+                }
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 8)
+        }
+    }
+
+    private func setSearchText(_ text: String) {
+        let wasSearching = searching
+        searchText = text
+        if searching && !wasSearching { cleanupScope = .currentSection }
+        if !waitingForSearch { reconcileSearchSelection() }
+    }
+
+    private func reconcileSearchSelection() {
+        restoreBrowseSelection(at: nil)
+        if selection == nil && isPreviewOpen { closePreview() }
     }
 
     private var sortControls: some View {
@@ -805,8 +863,10 @@ private struct ContentView: View {
     private func setFilter(_ newFilter: PhotoFilter) {
         guard newFilter != filter, !safeMode || newFilter != .kept else { return }
         if case .ratingRange(let range) = newFilter { ratingFilter = range }
-        if newFilter == .all { cleanupScope = .folder }
-        else if filter == .all { cleanupScope = .currentSection }
+        if !searching {
+            if newFilter == .all { cleanupScope = .folder }
+            else if filter == .all { cleanupScope = .currentSection }
+        }
         filter = newFilter
         retainedUnreviewedSelection = nil
         listSelection.select(selection)
@@ -817,6 +877,7 @@ private struct ContentView: View {
         sidebarSection = .folder
         sidebarExpanded = true
         filter = .all
+        searchText = ""
         ratingFilter = 1...5
         sort = PhotoSort()
         eventGrouping.isEnabled = false
@@ -867,7 +928,7 @@ private struct ContentView: View {
                             .frame(width: iconSize, height: iconSize)
                             .contentShape(Rectangle())
                     }
-                    .help("Сбросить фильтры, сортировку, режим стопок и выделение")
+                    .help("Сбросить поиск, фильтры, сортировку, режим стопок и выделение")
                     .accessibilityLabel("Сбросить вид папки")
                     Button {
                         Task { await refreshFolder(refreshURL) }
@@ -966,7 +1027,7 @@ private struct ContentView: View {
                         let visible = stack.photos.filter { visibleIDs.contains($0.id) }
                         if !visible.isEmpty {
                             eventStackHeader(stack, visible: visible,
-                                             canMerge: filter == .all && previousStackIDs.contains(stack.id))
+                                             canMerge: !searching && filter == .all && previousStackIDs.contains(stack.id))
                             if !collapsedEventStacks.contains(stack.id) {
                                 ForEach(visible) { photo in
                                     photoRow(photo, selected: selectedIDs.contains(photo.id), reopenID: reopenID)
@@ -1110,14 +1171,14 @@ private struct ContentView: View {
     }()
 
     private func mergeEventStack(_ id: PhotoEventStack.ID) {
-        guard filter == .all, let stacks = eventStacks,
+        guard !searching, filter == .all, let stacks = eventStacks,
               let index = stacks.firstIndex(where: { $0.id == id }), index > 0, stacks[index].start != nil,
               let previous = stacks[index - 1].photos.last, let next = stacks[index].photos.first else { return }
         eventGrouping.join(between: previous, and: next)
     }
 
     private func previousInEvent(before photo: Photo) -> Photo? {
-        guard sidebarSection == .folder, filter == .all, let eventStacks else { return nil }
+        guard sidebarSection == .folder, !searching, filter == .all, let eventStacks else { return nil }
         for stack in eventStacks where stack.start != nil {
             if let index = stack.photos.firstIndex(where: { $0.id == photo.id }), index > 0 {
                 return stack.photos[index - 1]
@@ -1329,6 +1390,8 @@ private struct ContentView: View {
         let entries = browsePhotos
         if folder == nil {
             folderStartScreen
+        } else if searching && entries.isEmpty {
+            Text(searchEmptyMessage).foregroundStyle(.secondary)
         } else if photos.isEmpty {
             Text("В папке нет фотографий").foregroundStyle(.secondary)
         } else if sidebarSection == .favorites && entries.isEmpty {
@@ -1409,7 +1472,7 @@ private struct ContentView: View {
                 }
                 .help("Сравнить два снимка рядом")
                 .disabled(selection == nil || browsePhotos.count < 2 || refreshInProgress)
-                if let index = selectedIndex {
+                if !waitingForSearch, let index = selectedIndex {
                     photoCounter
                     photoDetails(photos[index])
                 }
@@ -1469,17 +1532,17 @@ private struct ContentView: View {
                 Menu {
                     Picker("Область", selection: $cleanupScope) {
                         ForEach(CleanupScope.allCases, id: \.self) { option in
-                            Text(option.title(in: sidebarSection)).tag(option)
+                            Text(option.title(in: sidebarSection, searching: searching)).tag(option)
                         }
                     }
                     .pickerStyle(.inline)
                 } label: {
-                    Text(cleanupScope.title(in: sidebarSection))
+                    Text(cleanupScope.title(in: sidebarSection, searching: searching))
                         .fixedSize()
                 }
                 .fixedSize()
                 .accessibilityLabel("Область очистки")
-                .accessibilityValue(Text(cleanupScope.title(in: sidebarSection)))
+                .accessibilityValue(Text(cleanupScope.title(in: sidebarSection, searching: searching)))
                 if mode == .rating {
                     Picker("Не выше", selection: $threshold) {
                         ForEach(1...4, id: \.self) { Text("\($0) ★").tag($0) }
@@ -1509,7 +1572,7 @@ private struct ContentView: View {
                     Label("Безопасный режим", systemImage: "lock.shield")
                         .foregroundStyle(.secondary)
                         .fixedSize()
-                        .help("Отбор на удаление, поиск и операции с файлами, кроме поворота, недоступны")
+                        .help("Отбор на удаление, проверки через «Найти…» и операции с файлами, кроме поворота, недоступны")
                 } else {
                     Button("Проверить перед удалением (\(candidates.count))", action: review)
                         .fixedSize()
@@ -1643,6 +1706,7 @@ private struct ContentView: View {
     }
 
     private func restoreBrowseSelection(at index: Int?) {
+        guard !waitingForSearch else { return }
         listSelection.reconcile(in: browsePhotos.map(\.id), fallback: index)
     }
 
@@ -1721,6 +1785,7 @@ private struct ContentView: View {
         sidebarSection = .folder
         sidebarExpanded = true
         filter = .all
+        searchText = ""
         sortMetadata = [:]
         cleanupScope = .folder
         includeUnreviewed = false
@@ -1830,15 +1895,16 @@ private struct ContentView: View {
     }
 
     private var cleanupScopeDescription: String {
-        guard cleanupScope == .currentSection else { return "Область: вся открытая папка, независимо от фильтра." }
-        if sidebarSection == .favorites { return "Область: только избранные фото открытой папки." }
+        guard cleanupScope == .currentSection else { return "Область: вся открытая папка, независимо от фильтра и поиска." }
+        let searchDescription = searching ? " · поиск «\(searchText.trimmingCharacters(in: .whitespacesAndNewlines))»" : ""
+        if sidebarSection == .favorites { return "Область: избранные фото открытой папки\(searchDescription)." }
         let title: String
         if case .ratingRange(let range) = filter {
             title = "\(range.lowerBound)–\(range.upperBound) ★"
         } else {
             title = filterTitle(filter)
         }
-        return "Область: открытая папка · фильтр «\(title)»."
+        return "Область: открытая папка · фильтр «\(title)»\(searchDescription)."
     }
 
     private func reviewSelectedPhotos() -> Bool {

@@ -1,5 +1,6 @@
 import Foundation
 import ImageIO
+import UniformTypeIdentifiers
 
 public struct PhotoSort: Equatable, Sendable {
     public enum Field: CaseIterable, Sendable {
@@ -56,13 +57,30 @@ public struct PhotoSortMetadata: Sendable {
 
     public let captureDate: Date?
     public let pixelCount: UInt64?
+    let searchFields: [String]
 
     public init(photo: Photo) {
         let options = [kCGImageSourceShouldCache: false] as CFDictionary
-        let properties = CGImageSourceCreateWithURL(photo.url as CFURL, options).flatMap { source in
+        let source = CGImageSourceCreateWithURL(photo.url as CFURL, options)
+        let properties = source.flatMap { source in
             CGImageSourceCopyPropertiesAtIndex(source, CGImageSourceGetPrimaryImageIndex(source), nil) as? [String: Any]
         }
-        captureDate = properties.flatMap(PhotoMetadata.captureDate(in:))
+        let date = properties.flatMap(PhotoMetadata.captureDate(in:))
+        captureDate = date
+        let tiff = properties?[kCGImagePropertyTIFFDictionary as String] as? [String: Any]
+        let exif = properties?[kCGImagePropertyExifDictionary as String] as? [String: Any]
+        var fields = [
+            tiff?[kCGImagePropertyTIFFMake as String] as? String,
+            properties.flatMap(PhotoMetadata.cameraModel(in:)),
+            exif?[kCGImagePropertyExifLensMake as String] as? String,
+            exif?[kCGImagePropertyExifLensModel as String] as? String,
+            date?.ISO8601Format(.iso8601.year().month().day().dateSeparator(.dash)),
+        ].compactMap { $0 }
+        if let identifier = source.flatMap(CGImageSourceGetType), let type = UTType(identifier as String) {
+            fields.append(contentsOf: type.tags[.filenameExtension] ?? [])
+            if type.conforms(to: .rawImage) { fields.append("RAW") }
+        }
+        searchFields = fields
         if let width = properties?[kCGImagePropertyPixelWidth as String] as? UInt64, width > 0,
            let height = properties?[kCGImagePropertyPixelHeight as String] as? UInt64, height > 0 {
             let (pixels, overflow) = width.multipliedReportingOverflow(by: height)
