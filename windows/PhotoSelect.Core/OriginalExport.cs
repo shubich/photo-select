@@ -15,6 +15,10 @@ public static class OriginalExport
     public static string ConvertToJpeg(PhotoFile photo, string destination, Action<Stream> encode) =>
         Write(photo, destination, encode, Path.ChangeExtension(photo.Name, ".jpg"), smallerOnly: false, requireContent: true)!;
 
+    public static string WriteRedactedPng(PhotoFile photo, string destination, Action<Stream> encode) =>
+        Write(photo, destination, encode, $"{Path.GetFileNameWithoutExtension(photo.Name)}_redacted.png",
+            smallerOnly: false, requireContent: true)!;
+
     private static string? Write(PhotoFile photo, string destination, Action<Stream> write, string fileName,
         bool smallerOnly, bool requireContent = false)
     {

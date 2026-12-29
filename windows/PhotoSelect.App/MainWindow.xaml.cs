@@ -488,6 +488,31 @@ public partial class MainWindow : Window
         }
     }
 
+    private async void HideDetails(object sender, RoutedEventArgs e)
+    {
+        if (folder is not { } source || SingleFileForAction() is not { } photo)
+            return;
+        SetBusy(true);
+        try
+        {
+            var preview = await Task.Run(() =>
+            {
+                if (!PhotoFolder.IsUnchanged(photo))
+                    throw new IOException("Снимок изменился или исчез после открытия папки.");
+                return PreviewImage.Read(photo.Path, maxEdge: 3200);
+            });
+            new RedactionWindow(photo, source, preview) { Owner = this }.ShowDialog();
+        }
+        catch (Exception error) when (PreviewImage.IsReadError(error))
+        {
+            ShowFileErrors([$"{photo.DisplayName}: {error.Message}"], "Не удалось открыть редактор");
+        }
+        finally
+        {
+            SetBusy(false);
+        }
+    }
+
     private async void Export(object sender, RoutedEventArgs e)
     {
         if (sender is not MenuItem item || folder is not { } source)

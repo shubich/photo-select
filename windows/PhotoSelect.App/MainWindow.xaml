@@ -76,6 +76,7 @@
                     <Separator />
                     <MenuItem Header="Сведения о файле…" Click="ShowFileInfo" />
                     <MenuItem Header="Показать в Проводнике" Click="ShowInExplorer" />
+                    <MenuItem Header="Скрыть детали…" Click="HideDetails" />
                     <Separator />
                     <MenuItem Header="Переместить в Корзину…" Click="RecycleSelected" InputGestureText="Delete" />
                 </ContextMenu>
