@@ -9,6 +9,7 @@ struct PhotoComparisonView: View {
     let onSwap: () -> Void
     let onClose: () -> Void
     var showsQuality = false
+    var showsFileSize = false
     @AppStorage(ComparisonSettings.differenceEnabledKey) private var differenceEnabled = true
     @State private var showsDifference = false
     @State private var camera = PhotoComparisonCamera()
@@ -83,10 +84,7 @@ struct PhotoComparisonView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(content: controls)
                 .frame(minHeight: 24)
-            Text(photo.name)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .help(photo.name)
+            PhotoFileLabel(photo: photo, showsSize: showsFileSize)
                 .foregroundStyle(.secondary)
             comparisonImage(photo, request: request, isReference: isReference)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -286,10 +284,10 @@ private struct NativePhotoComparisonViewport: NSViewRepresentable {
 
         override func scrollWheel(with event: NSEvent) {
             if event.hasPreciseScrollingDeltas {
-                pan(by: CGSize(width: event.scrollingDeltaX, height: event.scrollingDeltaY))
-            } else {
-                let step = min(max(event.scrollingDeltaY, -3), 3)
-                magnify(by: pow(1.12, step), with: event)
+                // Scroll deltas use a downward Y axis; the AppKit canvas draws with Y pointing up.
+                pan(by: CGSize(width: event.scrollingDeltaX, height: -event.scrollingDeltaY))
+            } else if let factor = PhotoZoomMonitor.mouseWheelFactor(for: event) {
+                magnify(by: factor, with: event)
             }
         }
 

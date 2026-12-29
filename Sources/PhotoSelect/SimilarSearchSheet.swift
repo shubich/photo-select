@@ -38,7 +38,7 @@ struct SimilarSearchSheet: View {
                 .fixedSize(horizontal: false, vertical: true)
             Divider()
             previewContent(outcome)
-            HStack {
+            HStack(spacing: 6) {
                 Spacer()
                 Button("Закрыть", action: onClose).keyboardShortcut(.cancelAction)
                 if case .success(let result) = outcome, !result.groups.isEmpty || !result.failures.isEmpty {
@@ -68,10 +68,9 @@ struct SimilarSearchSheet: View {
                     ForEach(firstGroup.photos.prefix(4)) { photo in
                         VStack(spacing: 4) {
                             PhotoThumbnail(url: photo.url, width: 80, height: 56, quarterTurns: photo.previewQuarterTurns)
-                            Text(photo.name).font(.caption).lineLimit(1).truncationMode(.middle)
+                            PhotoFileLabel(photo: photo).font(.caption)
                         }
-                        .frame(width: 80)
-                        .help(photo.name)
+                        .frame(width: 104)
                     }
                     if firstGroup.photos.count > 4 { Text("+\(firstGroup.photos.count - 4)").monospacedDigit() }
                 }

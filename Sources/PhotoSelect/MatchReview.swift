@@ -52,7 +52,7 @@ struct MatchReview: View {
         } else if let comparison {
             PhotoComparisonView(comparison: comparison, onStep: { self.comparison?.step($0) },
                                 onSwap: { self.comparison?.swap() }, onClose: { self.comparison = nil },
-                                showsQuality: kind == .similar)
+                                showsQuality: kind == .similar, showsFileSize: kind == .similar)
                 .frame(width: 1040, height: 640)
                 .background(WindowKeyMonitor { key, isRepeat in
                     if let direction = photoStep(for: key) {
@@ -381,7 +381,11 @@ struct MatchReview: View {
             VStack(alignment: .leading, spacing: 6) {
                 PhotoPreview(photo: photo, maxPixels: 800, showsName: false)
                     .frame(height: 170)
-                Text(photo.name).lineLimit(1).truncationMode(.middle)
+                if kind == .similar {
+                    PhotoFileLabel(photo: photo)
+                } else {
+                    Text(photo.name).lineLimit(1).truncationMode(.middle)
+                }
                 if showFolder {
                     Text(photo.url.deletingLastPathComponent().path)
                         .font(.caption)
