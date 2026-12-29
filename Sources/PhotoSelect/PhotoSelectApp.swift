@@ -448,6 +448,10 @@ private struct ContentView: View {
                 MatchReview(kind: kind, result: result, destination: removalDestination,
                             favoritePaths: favoritePaths, onCleanGroup: clean,
                             onClose: { reviewSheet = nil })
+            case .similarSearch(let search):
+                SimilarSearchSheet(search: search,
+                                   onReview: { reviewSheet = .matches(.similar, $0) },
+                                   onClose: { reviewSheet = nil })
             case .seriesQuality(let result):
                 PhotoSeriesReview(result: result, destination: removalDestination, favoritePaths: favoritePaths,
                                   canRemove: !safeMode && !refreshInProgress,
@@ -490,7 +494,8 @@ private struct ContentView: View {
                 confirmingKeepReset = false
                 if filter == .kept { setFilter(.all) }
                 switch reviewSheet {
-                case .cleanup, .matches, .seriesQuality, .integrity, .rename, .convert, .resize, .compress, .resizeComparison:
+                case .cleanup, .matches, .similarSearch, .seriesQuality, .integrity, .rename, .convert, .resize, .compress,
+                     .resizeComparison:
                     reviewSheet = nil
                 default: break
                 }
@@ -627,7 +632,7 @@ private struct ContentView: View {
                             .disabled(photos.count < 2)
                         Button("Визуальные дубликаты") { scan(.visualDuplicates) }
                             .disabled(photos.count < 2)
-                        Button("Похожие снимки") { scan(.similar) }
+                        Button("Похожие снимки", action: prepareSimilarSearch)
                             .disabled(photos.count < 2)
                         Button("Повреждённые снимки", action: scanIntegrity)
                     }
@@ -1883,6 +1888,13 @@ private struct ContentView: View {
         } review: { .matches(kind, $0) }
     }
 
+    private func prepareSimilarSearch() {
+        let snapshot = photos
+        runScan("Анализируем похожесть снимков…") {
+            try PhotoMatches.prepareSimilarSearch(snapshot)
+        } review: { .similarSearch($0) }
+    }
+
     private func scanIntegrity() {
         let snapshot = photos
         runScan("Проверяем целостность снимков…") {
@@ -2271,6 +2283,7 @@ private enum PendingResize {
 private enum ReviewSheet: Identifiable {
     case cleanup(CleanupPlan, challenge: SelectionCleanupChallenge? = nil)
     case matches(MatchKind, MatchResult)
+    case similarSearch(SimilarPhotoSearch)
     case seriesQuality(PhotoSeriesQuality)
     case integrity(IntegrityResult)
     case info(Photo)
@@ -2285,6 +2298,7 @@ private enum ReviewSheet: Identifiable {
         switch self {
         case .cleanup: return "cleanup"
         case .matches(let kind, _): return kind.rawValue
+        case .similarSearch: return "similarSearch"
         case .integrity: return "integrity"
         case .info: return "info"
         case .rename: return "rename"

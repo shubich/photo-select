@@ -1,7 +1,5 @@
 import CryptoKit
 import Foundation
-import ImageIO
-import Vision
 
 public enum MatchKind: String, Identifiable, Sendable {
     case duplicates, visualDuplicates, similar
@@ -89,6 +87,25 @@ public struct MatchResult: Sendable {
 
 public enum PhotoMatches {
     public static func scan(_ photos: [Photo], for kind: MatchKind) throws -> MatchResult {
+        switch kind {
+        case .duplicates:
+            let (groups, failures) = try groupByDigest(photos, includesUniqueFiles: false)
+            return MatchResult(groups: groups.filter { $0.count > 1 }.map(PhotoGroup.init), failures: failures)
+        case .visualDuplicates:
+            let (groups, failures) = try groupByDigest(photos, includesUniqueFiles: true)
+            return try PhotoVisualMatches.scan(groups, failures: failures)
+        case .similar:
+            let (groups, failures) = try groupByDigest(photos, includesUniqueFiles: true)
+            return try PreparedSimilarSearch(exactGroups: groups, failures: failures).matches(for: SimilarSearchOptions())
+        }
+    }
+
+    public static func prepareSimilarSearch(_ photos: [Photo]) throws -> SimilarPhotoSearch {
+        let (groups, failures) = try groupByDigest(photos, includesUniqueFiles: true)
+        return try SimilarPhotoSearch(exactGroups: groups, failures: failures)
+    }
+
+    private static func groupByDigest(_ photos: [Photo], includesUniqueFiles: Bool) throws -> ([[Photo]], [String]) {
         var groupedByDigest: [[Photo]] = []
         var digestIndices: [SHA256.Digest: Int] = [:]
         var failures: [String] = []
@@ -100,7 +117,7 @@ public enum PhotoMatches {
             do {
                 try photo.verifyUnchanged()
                 if let size = photo.byteCount, sizeCounts[size] == 1 {
-                    if kind != .duplicates { groupedByDigest.append([photo]) }
+                    if includesUniqueFiles { groupedByDigest.append([photo]) }
                     continue
                 }
                 let digest = try fileDigest(photo.url)
@@ -118,53 +135,7 @@ public enum PhotoMatches {
             }
         }
 
-        if kind == .duplicates {
-            return MatchResult(groups: groupedByDigest.filter { $0.count > 1 }.map(PhotoGroup.init), failures: failures)
-        }
-        if kind == .visualDuplicates {
-            return try PhotoVisualMatches.scan(groupedByDigest, failures: failures)
-        }
-
-        var clusters: [Cluster] = []
-        for copies in groupedByDigest {
-            try Task.checkCancellation()
-            let photo = copies[0]
-            do {
-                try photo.verifyUnchanged()
-                let feature = try autoreleasepool { try featurePrint(photo.url) }
-                try photo.verifyUnchanged()
-                var best: (index: Int, distance: Float)?
-                // Compare with each group's first frame to avoid merging by chains of weak matches.
-                for index in clusters.indices {
-                    if index.isMultiple(of: 128) { try Task.checkCancellation() }
-                    var distance: Float = 0
-                    try feature.computeDistance(&distance, to: clusters[index].anchor)
-                    if distance <= 8, best.map({ distance < $0.distance }) ?? true {
-                        best = (index, distance)
-                    }
-                }
-                if let best {
-                    clusters[best.index].photos.append(contentsOf: copies)
-                    clusters[best.index].distinctFiles += 1
-                } else {
-                    clusters.append(Cluster(anchor: feature, photos: copies))
-                }
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                failures.append(contentsOf: copies.map { "\($0.name): \(error.localizedDescription)" })
-            }
-        }
-        return MatchResult(
-            groups: clusters.filter { $0.distinctFiles > 1 }.map { PhotoGroup(photos: $0.photos) },
-            failures: failures
-        )
-    }
-
-    private struct Cluster {
-        let anchor: VNFeaturePrintObservation
-        var photos: [Photo]
-        var distinctFiles = 1
+        return (groupedByDigest, failures)
     }
 
     private static func fileDigest(_ url: URL) throws -> SHA256.Digest {
@@ -176,27 +147,5 @@ public enum PhotoMatches {
         }
         try file.close()
         return hash.finalize()
-    }
-
-    private static func featurePrint(_ url: URL) throws -> VNFeaturePrintObservation {
-        let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: 512,
-        ]
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
-            throw FeatureError.unreadable
-        }
-        let request = VNGenerateImageFeaturePrintRequest()
-        request.revision = VNGenerateImageFeaturePrintRequestRevision1
-        try VNImageRequestHandler(cgImage: image).perform([request])
-        guard let feature = request.results?.first else { throw FeatureError.unreadable }
-        return feature
-    }
-
-    private enum FeatureError: LocalizedError {
-        case unreadable
-        var errorDescription: String? { "Не удалось проанализировать изображение." }
     }
 }

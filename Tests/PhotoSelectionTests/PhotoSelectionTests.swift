@@ -1296,6 +1296,42 @@ final class PhotoSelectionTests: XCTestCase {
         }
     }
 
+    func testSimilarSearchRegroupsWhenStrictnessChanges() async throws {
+        try await withAsyncFolder { folder in
+            let first = try makeImage("scene.png", in: folder, offset: 0)
+            let shifted = try makeImage("shifted.png", in: folder, offset: 12)
+            let search = try PhotoMatches.prepareSimilarSearch([first, shifted].map(Photo.init(url:)))
+
+            let strict = try await search.matches(for: .init(strictness: .strict))
+            let loose = try await search.matches(for: .init(strictness: .loose))
+            XCTAssertTrue(strict.groups.isEmpty)
+            XCTAssertEqual(loose.groups.map { $0.photos.map(\.id) }, [[first, shifted]])
+        }
+    }
+
+    func testSimilarSearchLimitsWholeGroupCaptureSpanAndExcludesUndatedPhotos() async throws {
+        try await withAsyncFolder { folder in
+            func datedPhoto(_ name: String, _ time: String) throws -> URL {
+                try makeImage(name, in: folder, offset: 0, type: .jpeg, properties: [
+                    kCGImagePropertyExifDictionary: [kCGImagePropertyExifDateTimeOriginal: "2026:12:29 \(time)"],
+                ])
+            }
+            let middle = try datedPhoto("middle.jpg", "10:01:00")
+            let early = try datedPhoto("early.jpg", "10:00:00")
+            let late = try datedPhoto("late.jpg", "10:01:01")
+            let undated = try makeImage("undated.jpg", in: folder, offset: 0, type: .jpeg)
+            let search = try PhotoMatches.prepareSimilarSearch([middle, early, late, undated].map(Photo.init(url:)))
+
+            let narrow = try await search.matches(for: .init(captureWindow: .oneMinute))
+            XCTAssertEqual(narrow.groups.map { $0.photos.map(\.id) }, [[middle, early]])
+            XCTAssertTrue(narrow.failures.isEmpty)
+            let wider = try await search.matches(for: .init(captureWindow: .tenMinutes))
+            XCTAssertEqual(wider.groups.map { $0.photos.map(\.id) }, [[middle, early, late]])
+            let unlimited = try await search.matches(for: .init())
+            XCTAssertEqual(unlimited.groups.map { $0.photos.map(\.id) }, [[middle, early, late, undated]])
+        }
+    }
+
     func testGroupCleanupRequiresSurvivorsAndRespectsExistingKeepMarks() throws {
         try withFolder { folder in
             let urls = try (1...4).map { try makeFile("photo\($0).jpg", in: folder) }
@@ -1444,6 +1480,16 @@ final class PhotoSelectionTests: XCTestCase {
             catch { XCTFail("Unable to remove temporary folder: \(error)") }
         }
         try body(url)
+    }
+
+    private func withAsyncFolder(_ body: (URL) async throws -> Void) async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+        defer {
+            do { try FileManager.default.removeItem(at: url) }
+            catch { XCTFail("Unable to remove temporary folder: \(error)") }
+        }
+        try await body(url)
     }
 
     private func makeFile(_ name: String, in folder: URL) throws -> URL {
