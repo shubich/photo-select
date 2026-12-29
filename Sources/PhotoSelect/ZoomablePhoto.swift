@@ -6,6 +6,7 @@ struct ZoomablePhoto: View {
     let image: CGImage
     let name: String
     var showsControls = true
+    var usesViewingBackground = true
     var favoriteButton: PhotoFavoriteButton? = nil
     var onRotate: ((PhotoRotation) -> Void)? = nil
     var onInfo: (() -> Void)? = nil
@@ -18,6 +19,7 @@ struct ZoomablePhoto: View {
         VStack(spacing: 0) {
             NativePhotoViewport(image: image, name: name, request: request)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .photoViewingBackground(enabledForViewport: usesViewingBackground)
             if showsControls { controls.padding(.vertical, 8) }
         }
     }

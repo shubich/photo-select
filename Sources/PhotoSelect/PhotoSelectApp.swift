@@ -69,7 +69,8 @@ private enum AppData {
         try journal.reset()
         let keys = [favoritePathsKey, recentFolderPathsKey, overviewZoomKey, legacyTileWidthKey,
                     sidebarSearchEnabledKey, subfolderBrowsingEnabledKey, SidebarDisplayMode.storageKey,
-                    ComparisonSettings.differenceEnabledKey,
+                    ComparisonSettings.differenceEnabledKey, PhotoViewingBackground.enabledKey,
+                    PhotoViewingBackground.styleKey,
                     CleanupProtectionSettings.enabledKey, CleanupProtectionSettings.thresholdKey,
                     RemovalSettings.folderPathKey, FileSafetySettings.safeModeKey, FileSafetySettings.savesRotationKey]
         for key in keys { UserDefaults.standard.removeObject(forKey: key) }
@@ -117,6 +118,8 @@ private struct PhotoSelectSettings: View {
     @AppStorage(AppData.sidebarSearchEnabledKey) private var sidebarSearchEnabled = true
     @AppStorage(AppData.subfolderBrowsingEnabledKey) private var subfolderBrowsingEnabled = true
     @AppStorage(ComparisonSettings.differenceEnabledKey) private var differenceEnabled = true
+    @AppStorage(PhotoViewingBackground.enabledKey) private var viewingBackgroundEnabled = false
+    @AppStorage(PhotoViewingBackground.styleKey) private var viewingBackground = PhotoViewingBackground.defaultStyle
     @AppStorage(CleanupProtectionSettings.enabledKey) private var cleanupProtectionEnabled = true
     @AppStorage(CleanupProtectionSettings.thresholdKey) private var cleanupProtectionThreshold =
         SelectionCleanupChallenge.minimumThreshold
@@ -134,6 +137,15 @@ private struct PhotoSelectSettings: View {
                 Toggle("Показывать строку поиска по фото", isOn: $sidebarSearchEnabled)
                 Toggle("Разрешить просмотр подпапок", isOn: $subfolderBrowsingEnabled)
                 Toggle("Разрешить наложение «Разница» в сравнении", isOn: $differenceEnabled)
+                Toggle("Настраивать фон просмотра", isOn: $viewingBackgroundEnabled)
+                if viewingBackgroundEnabled {
+                    Picker("Фон просмотра", selection: $viewingBackground) {
+                        Text("Чёрный").tag(PhotoViewingBackground.black)
+                        Text("Серый").tag(PhotoViewingBackground.gray)
+                        Text("Системный").tag(PhotoViewingBackground.system)
+                    }
+                    .pickerStyle(.segmented)
+                }
             }
             Divider()
             VStack(alignment: .leading, spacing: 6) {
@@ -659,6 +671,7 @@ private struct ContentView: View {
                 } else {
                     PhotoPreview(
                         photo: photo, maxPixels: 5120, showsName: false, allowsZoom: true, showsZoomControls: false,
+                        usesViewingBackground: false,
                         onDetails: { previewDetails = (photo.id, $0) },
                         onDisplayed: { markReviewed(photo) }
                     )
@@ -698,8 +711,7 @@ private struct ContentView: View {
             }
             .padding(8)
         }
-        .background(.black)
-        .environment(\.colorScheme, .dark)
+        .photoViewingBackground(fullScreen: true)
     }
 
     private func toggleFullScreen() {
@@ -2972,6 +2984,7 @@ struct PhotoPreview: View {
     var showsName = true
     var allowsZoom = false
     var showsZoomControls = true
+    var usesViewingBackground = true
     var favoriteButton: PhotoFavoriteButton? = nil
     var onRotate: ((PhotoRotation) -> Void)? = nil
     var onInfo: (() -> Void)? = nil
@@ -2993,6 +3006,7 @@ struct PhotoPreview: View {
                             PhotoComparisonViewport(image: image, name: photo.name, camera: comparisonCamera)
                         } else if allowsZoom {
                             ZoomablePhoto(image: image, name: photo.name, showsControls: showsZoomControls,
+                                          usesViewingBackground: usesViewingBackground,
                                           favoriteButton: favoriteButton, onRotate: onRotate,
                                           onInfo: onInfo, onRevealInFinder: onRevealInFinder, onFullScreen: onFullScreen,
                                           removeButton: removeButton)
@@ -3001,6 +3015,8 @@ struct PhotoPreview: View {
                                 .resizable()
                                 .scaledToFit()
                                 .accessibilityLabel(photo.name)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .photoViewingBackground(enabledForViewport: usesViewingBackground)
                         }
                     }
                     .onAppear { onDisplayed?() }

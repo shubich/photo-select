@@ -221,7 +221,19 @@ private struct ComparisonQualityDetails: View {
     }
 }
 
-struct PhotoComparisonViewport: NSViewRepresentable {
+struct PhotoComparisonViewport: View {
+    let image: CGImage
+    let name: String
+    @Binding var camera: PhotoComparisonCamera
+
+    var body: some View {
+        NativePhotoComparisonViewport(image: image, name: name, camera: $camera)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .photoViewingBackground()
+    }
+}
+
+private struct NativePhotoComparisonViewport: NSViewRepresentable {
     let image: CGImage
     let name: String
     @Binding var camera: PhotoComparisonCamera
