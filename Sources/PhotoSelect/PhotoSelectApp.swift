@@ -967,7 +967,7 @@ private struct ContentView: View {
             if !result.failures.isEmpty {
                 notice = Notice(title: "Не все фото удалось переместить", message: result.failureMessage)
             } else if !plan.isSinglePhoto {
-                notice = Notice(title: "Фото в Корзине", message: "Перемещено: \(result.moved.count).")
+                notice = Notice(title: "Фото в Корзине", message: result.summary.trashDescription)
             }
         }
     }
@@ -983,7 +983,8 @@ private struct ContentView: View {
                 moved.formUnion(result.moved)
                 failures.append(contentsOf: result.failures)
             }
-            return CleanupResult(moved: moved, failures: failures)
+            let summary = PhotoStorageSummary(photos: plan.photos, including: moved)
+            return CleanupResult(moved: moved, failures: failures, summary: summary)
         }.value
         let previousIndex = browsePhotos.firstIndex { $0.id == selection } ?? 0
         photos.removeAll { result.moved.contains($0.id) }
@@ -1053,16 +1054,34 @@ struct CleanupPlan: Sendable {
 struct CleanupResult: Sendable {
     let moved: Set<URL>
     let failures: [String]
+    let summary: PhotoStorageSummary
 
     var failureMessage: String {
         let details = failures.prefix(5).joined(separator: "\n")
-        return "В Корзине: \(moved.count). Не перемещено: \(failures.count).\n\n\(details)"
+        return "\(summary.trashDescription)\nНе перемещено: \(failures.count).\n\n\(details)"
     }
+}
+
+extension PhotoStorageSummary {
+    var sizeDescription: String {
+        if count > 0 && unknownSizeCount == count { return "размер неизвестен" }
+        if unknownSizeCount > 0 {
+            return "\(bytes.formatted()) байт по известным размерам; без размера: \(unknownSizeCount)"
+        }
+        return "\(bytes.formatted()) байт"
+    }
+
+    var trashDescription: String {
+        "Перемещено в Корзину: \(count) · \(sizeDescription). \(Self.trashNote)"
+    }
+
+    static let trashNote = "Перенос в Корзину не освобождает место; указаны размеры файлов, а не объём освобождённого места."
 }
 
 struct CleanupSheet: View {
     let plan: CleanupPlan
     var challenge: SelectionCleanupChallenge?
+    var previouslyTrashed: PhotoStorageSummary?
     var cancelTitle = "Отмена"
     let onConfirm: () -> Void
     let onCancel: () -> Void
@@ -1081,7 +1100,13 @@ struct CleanupSheet: View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Переместить фото в Корзину?").font(.title2.bold())
             Text(plan.explanation)
-            Text("Файлов: \(plan.photos.count)").fontWeight(.semibold)
+            let summary = PhotoStorageSummary(photos: plan.photos)
+            Text("К переносу: \(summary.count) · \(summary.sizeDescription)").fontWeight(.semibold)
+            if let previouslyTrashed, previouslyTrashed.count > 0 {
+                Text("Уже перемещено в этом разборе: \(previouslyTrashed.count) · \(previouslyTrashed.sizeDescription)")
+            }
+            Text(PhotoStorageSummary.trashNote)
+                .foregroundStyle(.secondary)
             List(plan.photos) { photo in
                 HStack {
                     Text(photo.name)

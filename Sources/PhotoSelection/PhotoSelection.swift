@@ -194,6 +194,29 @@ public struct SelectionCleanupChallenge: Sendable {
     }
 }
 
+public struct PhotoStorageSummary: Sendable {
+    public private(set) var count = 0
+    public private(set) var bytes: Decimal = 0
+    public private(set) var unknownSizeCount = 0
+
+    public init(photos: [Photo] = [], including ids: Set<URL>? = nil) {
+        for photo in photos where ids?.contains(photo.id) ?? true {
+            count += 1
+            if let size = photo.byteCount {
+                bytes += Decimal(size)
+            } else {
+                unknownSizeCount += 1
+            }
+        }
+    }
+
+    public mutating func add(_ other: Self) {
+        count += other.count
+        bytes += other.bytes
+        unknownSizeCount += other.unknownSizeCount
+    }
+}
+
 public enum PhotoFolder {
     public static func load(_ folder: URL) throws -> [Photo] {
         let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .contentTypeKey]

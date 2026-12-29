@@ -15,7 +15,7 @@ struct MatchReview: View {
     @State private var cleaningGroup = false
     @State private var partiallyCleanedGroup: PhotoGroup?
     @State private var groupFailure: String?
-    @State private var movedCount = 0
+    @State private var movedSummary = PhotoStorageSummary()
 
     var body: some View {
         content.interactiveDismissDisabled(cleaningGroup)
@@ -26,7 +26,8 @@ struct MatchReview: View {
             ProgressView("Переносим снимки группы в Корзину…")
                 .frame(width: 500, height: 280)
         } else if let plan {
-            CleanupSheet(plan: plan, cancelTitle: "Назад", onConfirm: { confirm(plan) }, onCancel: { self.plan = nil })
+            CleanupSheet(plan: plan, previouslyTrashed: movedSummary, cancelTitle: "Назад",
+                         onConfirm: { confirm(plan) }, onCancel: { self.plan = nil })
         } else if let enlargedIndex {
             enlargedPreview(partiallyCleanedGroup ?? result.groups[groupIndex], at: enlargedIndex)
         } else {
@@ -46,7 +47,7 @@ struct MatchReview: View {
                 }
                 if result.groups.isEmpty || groupIndex == result.groups.count {
                     Text(result.groups.isEmpty ? "Совпадений среди проверенных фото не найдено."
-                         : "Группы просмотрены. Перемещено в Корзину: \(movedCount).")
+                         : "Группы просмотрены. \(movedSummary.trashDescription)")
                         .foregroundStyle(.secondary)
                     Spacer()
                     HStack {
@@ -167,7 +168,7 @@ struct MatchReview: View {
         Task {
             let cleanup = await onCleanGroup(plan)
             cleaningGroup = false
-            movedCount += cleanup.moved.count
+            movedSummary.add(cleanup.summary)
             if cleanup.failures.isEmpty {
                 advanceGroup()
             } else {

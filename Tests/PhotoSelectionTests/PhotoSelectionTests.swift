@@ -39,6 +39,26 @@ final class PhotoSelectionTests: XCTestCase {
         XCTAssertTrue(challenge.accepts(" \(sum) "))
     }
 
+    func testCleanupSummarySeparatesPlannedAndSuccessfullyMovedBytes() throws {
+        try withFolder { folder in
+            let moved = try makeFile("moved.jpg", in: folder)
+            let failed = folder.appendingPathComponent("failed.jpg")
+            try Data(repeating: 0, count: 42).write(to: failed)
+            let photos = try [moved, failed].map(Photo.init(url:))
+
+            let planned = PhotoStorageSummary(photos: photos)
+            XCTAssertEqual(planned.count, 2)
+            XCTAssertEqual(planned.bytes, 43)
+
+            var trashed = PhotoStorageSummary(photos: photos, including: [moved])
+            XCTAssertEqual(trashed.count, 1)
+            XCTAssertEqual(trashed.bytes, 1)
+            trashed.add(PhotoStorageSummary(photos: photos, including: [failed]))
+            XCTAssertEqual(trashed.count, 2)
+            XCTAssertEqual(trashed.bytes, 43)
+        }
+    }
+
     func testFolderLoadsOnlyVisibleTopLevelImageFilesInNaturalOrder() throws {
         try withFolder { folder in
             let second = try makeFile("photo2.jpg", in: folder)
