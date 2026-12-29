@@ -267,6 +267,8 @@ private struct ContentView: View {
     @State private var filter: PhotoFilter = .all
     @State private var sort = PhotoSort()
     @State private var sortMetadata: [PhotoSortMetadata.Key: PhotoSortMetadata] = [:]
+    @State private var eventGrouping = PhotoEventGrouping()
+    @State private var collapsedEventStacks: Set<PhotoEventStack.ID> = []
     @State private var ratingFilter = 1...5
     @State private var retainedUnreviewedSelection: URL?
     @State private var cleanupScope: CleanupScope = .folder
@@ -303,15 +305,24 @@ private struct ContentView: View {
     private var favoritePhotos: [Photo] { photos.filter { favoritePaths.contains($0.url.path) } }
     private var browsePhotos: [Photo] {
         if sidebarSection == .favorites { return favoritePhotos }
-        let entries = filter == .all ? photos : photos.filter { photo in
+        if let eventStacks { return filteredFolderPhotos(eventStacks.flatMap(\.photos)) }
+        let entries = filteredFolderPhotos(photos)
+        return sort == PhotoSort() ? entries : sort.sorted(entries, metadata: sortMetadata)
+    }
+    private func filteredFolderPhotos(_ entries: [Photo]) -> [Photo] {
+        filter == .all ? entries : entries.filter { photo in
             filter.includes(photo) ||
                 (filter == .unreviewed && photo.id == selection && photo.id == retainedUnreviewedSelection)
         }
-        return sort == PhotoSort() ? entries : sort.sorted(entries, metadata: sortMetadata)
     }
     private var selectedPhotos: [Photo] { listSelection.photos(in: browsePhotos) }
     private var sortMetadataKeys: [PhotoSortMetadata.Key] {
-        sort.field.needsMetadata ? photos.map(PhotoSortMetadata.Key.init) : []
+        eventGrouping.isEnabled || sort.field.needsMetadata ? photos.map(PhotoSortMetadata.Key.init) : []
+    }
+    private var readingSortMetadata: Bool { sortMetadataKeys.contains { sortMetadata[$0] == nil } }
+    private var eventStacks: [PhotoEventStack]? {
+        guard eventGrouping.isEnabled, !readingSortMetadata else { return nil }
+        return eventGrouping.stacks(photos, metadata: sortMetadata)
     }
     private var browseSelectionIndex: Int? { browsePhotos.firstIndex { $0.id == selection } }
     private var activeRule: CleanupRule { mode == .unmarked ? .unmarked : .ratedAtMost(threshold) }
@@ -330,7 +341,8 @@ private struct ContentView: View {
     }
     private var currentProgress: PhotoFolderProgress? {
         guard savedProgress != nil else { return nil }
-        return PhotoFolderProgress(photos: photos, selection: selection, showsPreview: isPreviewOpen)
+        return PhotoFolderProgress(photos: photos, selection: selection, showsPreview: isPreviewOpen,
+                                   eventGrouping: eventGrouping)
     }
     private var showsPreview: Bool { isPreviewOpen && selectedIndex != nil }
     private var fullScreenIndex: Int? {
@@ -633,34 +645,50 @@ private struct ContentView: View {
 
     private var sortControls: some View {
         Menu {
-            Button("Сначала самые тяжёлые") {
-                sort = PhotoSort(field: .size, ascending: false)
-            }
+            Toggle("Событийные стопки", isOn: $eventGrouping.isEnabled)
             Divider()
-            Picker("Сортировать по", selection: $sort.field) {
-                ForEach(PhotoSort.Field.allCases, id: \.self) { field in
-                    Text(sortTitle(field)).tag(field)
+            if eventGrouping.isEnabled {
+                Picker("Пауза между стопками", selection: $eventGrouping.gapMinutes) {
+                    ForEach([1, 2, 5, 10, 15, 30, 60, 120], id: \.self) { minutes in
+                        Text("\(minutes) мин").tag(minutes)
+                    }
                 }
+                Button("Сбросить ручные границы") { eventGrouping.resetManualEdits() }
+                    .disabled(!eventGrouping.hasManualEdits)
+            } else {
+                Button("Сначала самые тяжёлые") {
+                    sort = PhotoSort(field: .size, ascending: false)
+                }
+                Divider()
+                Picker("Сортировать по", selection: $sort.field) {
+                    ForEach(PhotoSort.Field.allCases, id: \.self) { field in
+                        Text(sortTitle(field)).tag(field)
+                    }
+                }
+                .pickerStyle(.inline)
+                Divider()
+                Picker("Порядок", selection: $sort.ascending) {
+                    Text("По возрастанию").tag(true)
+                    Text("По убыванию").tag(false)
+                }
+                .pickerStyle(.inline)
             }
-            .pickerStyle(.inline)
-            Divider()
-            Picker("Порядок", selection: $sort.ascending) {
-                Text("По возрастанию").tag(true)
-                Text("По убыванию").tag(false)
-            }
-            .pickerStyle(.inline)
         } label: {
             HStack {
-                Label("Сортировка: \(sortTitle(sort.field))", systemImage: sort.ascending ? "arrow.up" : "arrow.down")
+                if eventGrouping.isEnabled {
+                    Label("Событийные стопки · \(eventGrouping.gapMinutes) мин", systemImage: "square.stack")
+                } else {
+                    Label("Сортировка: \(sortTitle(sort.field))", systemImage: sort.ascending ? "arrow.up" : "arrow.down")
+                }
                 Spacer(minLength: 0)
-                if sortMetadataKeys.contains(where: { sortMetadata[$0] == nil }) {
+                if readingSortMetadata {
                     ProgressView().controlSize(.small)
-                        .accessibilityLabel("Чтение метаданных для сортировки")
+                        .accessibilityLabel("Чтение метаданных снимков")
                 }
             }
         }
         .menuStyle(.borderedButton)
-        .accessibilityValue(sort.ascending ? "По возрастанию" : "По убыванию")
+        .accessibilityValue(eventGrouping.isEnabled ? "По времени съёмки" : sort.ascending ? "По возрастанию" : "По убыванию")
     }
 
     private func sortTitle(_ field: PhotoSort.Field) -> String {
@@ -761,6 +789,8 @@ private struct ContentView: View {
         filter = .all
         ratingFilter = 1...5
         sort = PhotoSort()
+        eventGrouping.isEnabled = false
+        collapsedEventStacks.removeAll()
         cleanupScope = .folder
         retainedUnreviewedSelection = nil
         listSelection.select(nil)
@@ -807,7 +837,7 @@ private struct ContentView: View {
                             .frame(width: iconSize, height: iconSize)
                             .contentShape(Rectangle())
                     }
-                    .help("Сбросить фильтры, сортировку и выделение")
+                    .help("Сбросить фильтры, сортировку, режим стопок и выделение")
                     .accessibilityLabel("Сбросить вид папки")
                     Button {
                         Task { await refreshFolder(refreshURL) }
@@ -847,7 +877,7 @@ private struct ContentView: View {
                     .padding(12)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             } else {
-                photoRows(entries, selection: Binding(
+                photoRows(entries, stacks: section == .folder ? eventStacks : nil, selection: Binding(
                     get: { listSelection.ids.intersection(ids) },
                     set: { updated in
                         guard sidebarSection == section, sidebarExpanded, !busy,
@@ -892,45 +922,31 @@ private struct ContentView: View {
             .disabled(safeMode || !targets.contains(where: PhotoResize.supports))
     }
 
-    private func photoRows(_ entries: [Photo], selection highlightedRows: Binding<Set<URL>>) -> some View {
+    private func photoRows(_ entries: [Photo], stacks: [PhotoEventStack]?,
+                           selection highlightedRows: Binding<Set<URL>>) -> some View {
         let selectedIDs = highlightedRows.wrappedValue
         let reopenID = showsPreview ? nil : selection
+        let visibleIDs = Set(entries.map(\.id))
+        let previousStackIDs = Set(stacks?.dropFirst().filter { $0.start != nil }.map(\.id) ?? [])
         return ScrollViewReader { proxy in
             List(selection: highlightedRows) {
-                ForEach(entries) { photo in
-                    HStack {
-                        Image(systemName: photo.keep ? "checkmark.circle.fill" : photo.isReviewed ? "circle" : "circle.dotted")
-                            .foregroundStyle(photo.keep ? Color.accentColor : .secondary)
-                            .help(photo.isReviewed ? "Просмотрено" : "Не просмотрено")
-                            .accessibilityLabel(photo.keep ? "Оставить" : photo.isReviewed ? "Просмотрено" : "Не просмотрено")
-                        if sidebarDisplayMode == .thumbnails {
-                            PhotoThumbnail(url: photo.url, quarterTurns: photo.previewQuarterTurns)
-                                .id(photo.fileVersion)
-                        }
-                        Text(photo.name).lineLimit(1).truncationMode(.middle)
-                        Spacer(minLength: 4)
-                        if let rating = photo.rating {
-                            Text("\(rating) ★").foregroundStyle(.secondary)
-                                .accessibilityLabel("Оценка: \(rating) из 5")
-                        }
-                    }
-                    .contentShape(Rectangle())
-                    .background {
-                        NeutralPhotoListHighlight(onClick: photo.id == reopenID ? {
-                            if !showsPreview, selection == photo.id {
-                                openPreview(photo.id)
+                if let stacks {
+                    ForEach(stacks) { stack in
+                        let visible = stack.photos.filter { visibleIDs.contains($0.id) }
+                        if !visible.isEmpty {
+                            eventStackHeader(stack, visibleCount: visible.count,
+                                             canMerge: filter == .all && previousStackIDs.contains(stack.id))
+                            if !collapsedEventStacks.contains(stack.id) {
+                                ForEach(visible) { photo in
+                                    photoRow(photo, selected: selectedIDs.contains(photo.id), reopenID: reopenID)
+                                }
                             }
-                        } : nil)
-                            .allowsHitTesting(false)
-                            .accessibilityHidden(true)
+                        }
                     }
-                    .listRowBackground(
-                        RoundedRectangle(cornerRadius: 5)
-                            .fill(selectedIDs.contains(photo.id) ? Color.primary.opacity(0.16) : .clear)
-                            .padding(.horizontal, 6)
-                    )
-                    .tag(photo.id)
-                    .id(photo.id)
+                } else {
+                    ForEach(entries) { photo in
+                        photoRow(photo, selected: selectedIDs.contains(photo.id), reopenID: reopenID)
+                    }
                 }
             }
             .contextMenu(forSelectionType: URL.self) { ids in
@@ -953,6 +969,126 @@ private struct ContentView: View {
                 }
             }
         }
+    }
+
+    private func photoRow(_ photo: Photo, selected: Bool, reopenID: URL?) -> some View {
+        HStack {
+            Image(systemName: photo.keep ? "checkmark.circle.fill" : photo.isReviewed ? "circle" : "circle.dotted")
+                .foregroundStyle(photo.keep ? Color.accentColor : .secondary)
+                .help(photo.isReviewed ? "Просмотрено" : "Не просмотрено")
+                .accessibilityLabel(photo.keep ? "Оставить" : photo.isReviewed ? "Просмотрено" : "Не просмотрено")
+            if sidebarDisplayMode == .thumbnails {
+                PhotoThumbnail(url: photo.url, quarterTurns: photo.previewQuarterTurns)
+                    .id(photo.fileVersion)
+            }
+            Text(photo.name).lineLimit(1).truncationMode(.middle)
+            Spacer(minLength: 4)
+            if let rating = photo.rating {
+                Text("\(rating) ★").foregroundStyle(.secondary)
+                    .accessibilityLabel("Оценка: \(rating) из 5")
+            }
+        }
+        .contentShape(Rectangle())
+        .background {
+            NeutralPhotoListHighlight(onClick: photo.id == reopenID ? {
+                if !showsPreview, selection == photo.id {
+                    openPreview(photo.id)
+                }
+            } : nil)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+        .listRowBackground(
+            RoundedRectangle(cornerRadius: 5)
+                .fill(selected ? Color.primary.opacity(0.16) : .clear)
+                .padding(.horizontal, 6)
+        )
+        .tag(photo.id)
+        .id(photo.id)
+    }
+
+    private func eventStackHeader(_ stack: PhotoEventStack, visibleCount: Int, canMerge: Bool) -> some View {
+        let title = stack.start?.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, timeZone: .gmt))
+        let isCollapsed = collapsedEventStacks.contains(stack.id)
+        let toggle: () -> Void = {
+            if isCollapsed {
+                collapsedEventStacks.remove(stack.id)
+            } else {
+                collapsedEventStacks.insert(stack.id)
+            }
+        }
+        return HStack(spacing: 0) {
+            Button(action: toggle) {
+                HStack(spacing: 6) {
+                    Image(systemName: "chevron.right")
+                        .rotationEffect(.degrees(isCollapsed ? 0 : 90))
+                        .frame(width: 14, height: 14)
+                        .accessibilityHidden(true)
+                    if let title {
+                        Text(title)
+                    } else {
+                        Text("Без даты съёмки")
+                    }
+                    Spacer(minLength: 0)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(Text("\(isCollapsed ? "Свёрнуто" : "Раскрыто"). Снимков: \(visibleCount)"))
+            if canMerge {
+                Menu {
+                    Button("Объединить с предыдущей стопкой") { mergeEventStack(stack.id) }
+                } label: {
+                    Group {
+                        if let icon = Self.eventStackActionsIcon {
+                            Image(nsImage: icon).renderingMode(.original)
+                        } else {
+                            Text("…")
+                        }
+                    }
+                    .accessibilityLabel("Действия со стопкой")
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+            }
+            Text("\(visibleCount)")
+                .monospacedDigit()
+                .padding(.leading, 8)
+                .frame(maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .onTapGesture(perform: toggle)
+                .accessibilityHidden(true)
+        }
+        .font(.subheadline.weight(.semibold))
+        .foregroundStyle(Color(nsColor: .secondaryLabelColor))
+    }
+
+    private static let eventStackActionsIcon: NSImage? = {
+        // The native menu can recolor template symbols independently of the SwiftUI label.
+        let configuration = NSImage.SymbolConfiguration(paletteColors: [.secondaryLabelColor])
+        let icon = NSImage(systemSymbolName: "ellipsis.circle", accessibilityDescription: nil)?
+            .withSymbolConfiguration(configuration)
+        icon?.isTemplate = false
+        return icon
+    }()
+
+    private func mergeEventStack(_ id: PhotoEventStack.ID) {
+        guard filter == .all, let stacks = eventStacks,
+              let index = stacks.firstIndex(where: { $0.id == id }), index > 0, stacks[index].start != nil,
+              let previous = stacks[index - 1].photos.last, let next = stacks[index].photos.first else { return }
+        eventGrouping.join(between: previous, and: next)
+    }
+
+    private func previousInEvent(before photo: Photo) -> Photo? {
+        guard sidebarSection == .folder, filter == .all, let eventStacks else { return nil }
+        for stack in eventStacks where stack.start != nil {
+            if let index = stack.photos.firstIndex(where: { $0.id == photo.id }), index > 0 {
+                return stack.photos[index - 1]
+            }
+        }
+        return nil
     }
 
     @ViewBuilder private func photoContextMenu(_ targets: [Photo]) -> some View {
@@ -981,6 +1117,13 @@ private struct ContentView: View {
             } label: {
                 Label(allFavorites ? "Убрать из избранного" : "Добавить в избранное",
                       systemImage: allFavorites ? "star.fill" : "star")
+            }
+            if single, previousInEvent(before: first) != nil {
+                Button("Начать новую стопку с этого снимка") {
+                    if let previous = previousInEvent(before: first) {
+                        eventGrouping.split(between: previous, and: first)
+                    }
+                }
             }
             if !safeMode {
                 let canResize = single && PhotoResize.supports(first)
@@ -1443,10 +1586,12 @@ private struct ContentView: View {
                 switch stored {
                 case .success(let progress):
                     restored = progress?.restoring(loaded) ?? (loaded, nil, false)
+                    eventGrouping = progress?.eventGrouping ?? PhotoEventGrouping()
                     savedProgress = PhotoFolderProgress(photos: restored.photos, selection: restored.selection,
-                                                        showsPreview: restored.showsPreview)
+                                                        showsPreview: restored.showsPreview, eventGrouping: eventGrouping)
                 case .failure(let error):
                     restored = (loaded, nil, false)
+                    eventGrouping = PhotoEventGrouping()
                     savedProgress = nil
                     notice = Notice(title: "Не удалось загрузить прогресс",
                                     message: "Изменения в этой папке не будут сохраняться. \(error.localizedDescription)")
@@ -1454,6 +1599,7 @@ private struct ContentView: View {
                 progressSaveFailed = false
                 photos = restored.photos
                 folder = url
+                collapsedEventStacks.removeAll()
                 previewDetails = nil
                 previewRevision += 1
                 sidebarSection = .folder

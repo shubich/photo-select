@@ -17,8 +17,10 @@ public struct PhotoFolderProgress: Codable, Equatable, Sendable {
 
     private let entries: [String: Entry]
     private let cursor: Cursor?
+    public let eventGrouping: PhotoEventGrouping?
 
-    public init(photos: [Photo], selection: URL?, showsPreview: Bool) {
+    public init(photos: [Photo], selection: URL?, showsPreview: Bool,
+                eventGrouping: PhotoEventGrouping = PhotoEventGrouping()) {
         var entries: [String: Entry] = [:]
         var cursor: Cursor?
         for photo in photos {
@@ -32,6 +34,7 @@ public struct PhotoFolderProgress: Codable, Equatable, Sendable {
         }
         self.entries = entries
         self.cursor = cursor
+        self.eventGrouping = eventGrouping == PhotoEventGrouping() ? nil : eventGrouping
     }
 
     public func restoring(_ photos: [Photo]) -> (photos: [Photo], selection: URL?, showsPreview: Bool) {

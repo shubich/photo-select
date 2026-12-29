@@ -392,6 +392,73 @@ final class PhotoSelectionTests: XCTestCase {
         }
     }
 
+    func testEventStacksUseGapsBetweenAdjacentCaptureTimesAndGroupUndatedPhotosLast() throws {
+        try withFolder { folder in
+            for (name, time) in [("e.jpg", "09:00:00"), ("c.jpg", "09:10:00"),
+                                 ("a.jpg", "09:20:00"), ("d.jpg", "09:30:01")] {
+                _ = try makeImage(name, in: folder, offset: 0, type: .jpeg, properties: [
+                    kCGImagePropertyExifDictionary: [kCGImagePropertyExifDateTimeOriginal: "2025:01:02 \(time)"]
+                ])
+            }
+            _ = try makeImage("b.png", in: folder, offset: 0, type: .png)
+            _ = try makeImage("f.png", in: folder, offset: 0, type: .png)
+            let photos = try PhotoFolder.load(folder)
+            let metadata = Dictionary(uniqueKeysWithValues: photos.map {
+                (PhotoSortMetadata.Key($0), PhotoSortMetadata(photo: $0))
+            })
+            var grouping = PhotoEventGrouping()
+            let stacks = grouping.stacks(photos, metadata: metadata)
+            XCTAssertEqual(stacks.map { $0.photos.map(\.name) }, [
+                ["e.jpg", "c.jpg", "a.jpg"], ["d.jpg"], ["b.png", "f.png"]
+            ])
+            XCTAssertNil(stacks.last?.start)
+            grouping.gapMinutes = 15
+            XCTAssertEqual(grouping.stacks(photos, metadata: metadata).map(\.photos.count), [4, 2])
+        }
+    }
+
+    func testManualEventBoundariesSurviveReopeningButNotFileReplacement() throws {
+        try withFolder { folder in
+            for (name, time) in [("a.jpg", "09:00:00"), ("b.jpg", "09:05:00"), ("c.jpg", "09:30:00")] {
+                _ = try makeImage(name, in: folder, offset: 0, type: .jpeg, properties: [
+                    kCGImagePropertyExifDictionary: [kCGImagePropertyExifDateTimeOriginal: "2025:01:02 \(time)"]
+                ])
+            }
+            func counts(_ grouping: PhotoEventGrouping, _ photos: [Photo]) -> [Int] {
+                let metadata = Dictionary(uniqueKeysWithValues: photos.map {
+                    (PhotoSortMetadata.Key($0), PhotoSortMetadata(photo: $0))
+                })
+                return grouping.stacks(photos, metadata: metadata).map(\.photos.count)
+            }
+            let photos = try PhotoFolder.load(folder)
+            var grouping = PhotoEventGrouping()
+            grouping.isEnabled = true
+            grouping.split(between: photos[0], and: photos[1])
+            grouping.join(between: photos[1], and: photos[2])
+            let store = PhotoProgressStore(directory: folder.appendingPathComponent("progress"))
+            try store.save(PhotoFolderProgress(photos: photos, selection: nil, showsPreview: false,
+                                               eventGrouping: grouping), for: folder)
+
+            let saved = try XCTUnwrap(store.load(for: folder)?.eventGrouping)
+            XCTAssertEqual(saved, grouping)
+            XCTAssertEqual(counts(saved, try PhotoFolder.load(folder)), [1, 2])
+            grouping.gapMinutes = 15
+            XCTAssertEqual(counts(grouping, photos), [1, 2])
+            grouping.resetManualEdits()
+            XCTAssertEqual(counts(grouping, photos), [2, 1])
+
+            let replaced = photos[1].url
+            try Data(contentsOf: replaced).write(to: replaced, options: .atomic)
+            XCTAssertEqual(counts(saved, try PhotoFolder.load(folder)), [2, 1])
+        }
+    }
+
+    func testFolderProgressWithoutEventGroupingStillDecodes() throws {
+        let legacy = Data(#"{"entries":{}}"#.utf8)
+        let progress = try JSONDecoder().decode(PhotoFolderProgress.self, from: legacy)
+        XCTAssertNil(progress.eventGrouping)
+    }
+
     func testFolderProgressRestoresUnchangedPhotosAndCursorButIgnoresReplacement() throws {
         try withFolder { folder in
             _ = try makeFile("first.jpg", in: folder)
