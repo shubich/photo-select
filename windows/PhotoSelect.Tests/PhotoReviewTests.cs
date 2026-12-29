@@ -1,0 +1,66 @@
+using PhotoSelect.Core;
+using Xunit;
+
+namespace PhotoSelect.Tests;
+
+public sealed class PhotoReviewTests : IDisposable
+{
+    private readonly DirectoryInfo fixture = Directory.CreateTempSubdirectory("PhotoSelect-");
+
+    [Fact]
+    public void ListingUsesOnlySupportedFilesInTheSelectedFolder()
+    {
+        var folder = fixture.CreateSubdirectory("photos");
+        Write(folder, "z.TIFF");
+        Write(folder, "A.jpg");
+        Write(folder, "notes.txt");
+        Write(folder.CreateSubdirectory("nested"), "hidden.png");
+
+        Assert.Equal(new[] { "A.jpg", "z.TIFF" }, PhotoFolder.Read(folder.FullName).Select(photo => photo.Name));
+    }
+
+    [Fact]
+    public void MarksPersistPerFolderWithoutChangingPhotosAndCanBeCleared()
+    {
+        var folder = fixture.CreateSubdirectory("first");
+        var otherFolder = fixture.CreateSubdirectory("second");
+        Write(folder, "frame.jpg");
+        Write(otherFolder, "frame.jpg");
+        var photo = Assert.Single(PhotoFolder.Read(folder.FullName));
+        var store = new ReviewStore(Path.Combine(fixture.FullName, "reviews"));
+        var mark = new PhotoMark(Keep: true, Rating: 4);
+
+        store.Open(folder.FullName).Save(photo, mark);
+
+        Assert.Equal(mark, store.Open(folder.FullName).Get(photo));
+        Assert.Equal(default(PhotoMark), store.Open(otherFolder.FullName).Get(
+            Assert.Single(PhotoFolder.Read(otherFolder.FullName))));
+        Assert.Equal(photo, Assert.Single(PhotoFolder.Read(folder.FullName)));
+        Assert.Equal("fixture", File.ReadAllText(photo.Path));
+
+        store.Open(folder.FullName).Save(photo, default);
+        Assert.Equal(default(PhotoMark), store.Open(folder.FullName).Get(photo));
+    }
+
+    [Fact]
+    public void AReplacedPhotoDoesNotInheritTheOldMarks()
+    {
+        var folder = fixture.CreateSubdirectory("photos");
+        Write(folder, "frame.jpg");
+        var original = Assert.Single(PhotoFolder.Read(folder.FullName));
+        var store = new ReviewStore(Path.Combine(fixture.FullName, "reviews"));
+        store.Open(folder.FullName).Save(original, new PhotoMark(Keep: true, Rating: 5));
+
+        File.WriteAllText(original.Path, "different content");
+        var updated = Assert.Single(PhotoFolder.Read(folder.FullName));
+
+        Assert.Equal(default(PhotoMark), store.Open(folder.FullName).Get(updated));
+        store.Open(folder.FullName).Save(updated, new PhotoMark(Keep: false, Rating: 2));
+        Assert.Equal(new PhotoMark(Keep: false, Rating: 2), store.Open(folder.FullName).Get(updated));
+    }
+
+    public void Dispose() => fixture.Delete(recursive: true);
+
+    private static void Write(DirectoryInfo folder, string name) =>
+        File.WriteAllText(Path.Combine(folder.FullName, name), "fixture");
+}

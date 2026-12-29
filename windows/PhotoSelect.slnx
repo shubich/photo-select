@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="PhotoSelect.Core/PhotoSelect.Core.csproj" />
+  <Project Path="PhotoSelect.App/PhotoSelect.App.csproj" />
+  <Project Path="PhotoSelect.Tests/PhotoSelect.Tests.csproj" />
+</Solution>
