@@ -4,7 +4,7 @@ import ImageIO
 import Vision
 
 public enum MatchKind: String, Identifiable, Sendable {
-    case duplicates, similar
+    case duplicates, visualDuplicates, similar
 
     public var id: String { rawValue }
 }
@@ -100,7 +100,7 @@ public enum PhotoMatches {
             do {
                 try photo.verifyUnchanged()
                 if let size = photo.byteCount, sizeCounts[size] == 1 {
-                    if kind == .similar { groupedByDigest.append([photo]) }
+                    if kind != .duplicates { groupedByDigest.append([photo]) }
                     continue
                 }
                 let digest = try fileDigest(photo.url)
@@ -120,6 +120,9 @@ public enum PhotoMatches {
 
         if kind == .duplicates {
             return MatchResult(groups: groupedByDigest.filter { $0.count > 1 }.map(PhotoGroup.init), failures: failures)
+        }
+        if kind == .visualDuplicates {
+            return try PhotoVisualMatches.scan(groupedByDigest, failures: failures)
         }
 
         var clusters: [Cluster] = []

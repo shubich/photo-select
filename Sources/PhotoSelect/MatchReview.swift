@@ -53,8 +53,13 @@ struct MatchReview: View {
                 })
         } else {
             VStack(alignment: .leading, spacing: 12) {
-                Text(kind == .duplicates ? "Точные дубликаты" : "Похожие снимки")
+                Text(title)
                     .font(.title2.bold())
+                if kind == .visualDuplicates {
+                    Text("Ищем копии одного кадра, а не похожие кадры серии: в разных форматах (например, JPEG и HEIC), уменьшенные, повёрнутые или с однотонной рамкой на скриншоте.")
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if let journalWarning { Text(journalWarning).foregroundStyle(.red) }
                 if !result.failures.isEmpty {
                     DisclosureGroup("Не удалось проверить фото: \(result.failures.count)") {
@@ -156,7 +161,7 @@ struct MatchReview: View {
                             }
                             .disabled(kind == .duplicates && !protected.isEmpty)
                             HStack {
-                                if kind == .similar {
+                                if kind != .duplicates {
                                     Button {
                                         comparison = PhotoComparison(photos: group.photos, reference: photo.id, selected: kept)
                                     } label: {
@@ -220,8 +225,18 @@ struct MatchReview: View {
         switch kind {
         case .duplicates:
             return "Файлы совпадают побайтно. Выберите одну копию и проверьте лишние снимки. После подтверждения откроется следующая группа. Пометки «Оставить» защищены."
+        case .visualDuplicates:
+            return "Сравните найденные копии и отметьте, что оставить. Пометки «Оставить» защищены."
         case .similar:
             return "Отметьте лучшие снимки, затем проверьте лишние в этой группе. После подтверждения откроется следующая группа. Пометки «Оставить» защищены."
+        }
+    }
+
+    private var title: String {
+        switch kind {
+        case .duplicates: return "Точные дубликаты"
+        case .visualDuplicates: return "Визуальные дубликаты"
+        case .similar: return "Похожие снимки"
         }
     }
 

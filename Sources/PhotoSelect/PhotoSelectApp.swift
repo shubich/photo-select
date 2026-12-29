@@ -448,6 +448,10 @@ private struct ContentView: View {
                 MatchReview(kind: kind, result: result, destination: removalDestination,
                             favoritePaths: favoritePaths, onCleanGroup: clean,
                             onClose: { reviewSheet = nil })
+            case .seriesQuality(let result):
+                PhotoSeriesReview(result: result, destination: removalDestination, favoritePaths: favoritePaths,
+                                  canRemove: !safeMode && !refreshInProgress,
+                                  onClean: clean, onClose: { reviewSheet = nil })
             case .integrity(let result):
                 IntegrityReview(result: result, destination: removalDestination, favoritePaths: favoritePaths,
                                 onConfirm: confirm, onClose: { reviewSheet = nil })
@@ -486,7 +490,7 @@ private struct ContentView: View {
                 confirmingKeepReset = false
                 if filter == .kept { setFilter(.all) }
                 switch reviewSheet {
-                case .cleanup, .matches, .integrity, .rename, .convert, .resize, .compress, .resizeComparison:
+                case .cleanup, .matches, .seriesQuality, .integrity, .rename, .convert, .resize, .compress, .resizeComparison:
                     reviewSheet = nil
                 default: break
                 }
@@ -620,6 +624,8 @@ private struct ContentView: View {
                         .keyboardShortcut("o", modifiers: .command)
                     Menu("Найти…") {
                         Button("Точные дубликаты") { scan(.duplicates) }
+                            .disabled(photos.count < 2)
+                        Button("Визуальные дубликаты") { scan(.visualDuplicates) }
                             .disabled(photos.count < 2)
                         Button("Похожие снимки") { scan(.similar) }
                             .disabled(photos.count < 2)
@@ -922,6 +928,7 @@ private struct ContentView: View {
             Menu("Для выбранных…") {
                 Button("Сравнить снимки…", action: startComparison)
                     .disabled(targets.isEmpty || browsePhotos.count < 2 || refreshInProgress)
+                seriesQualityAction(for: targets)
                 Button("Экспортировать оригиналы…") { exportPhotos(targets) }
                     .disabled(safeMode)
                 compressionAction(for: targets, scope: .selection)
@@ -953,7 +960,7 @@ private struct ContentView: View {
                     ForEach(stacks) { stack in
                         let visible = stack.photos.filter { visibleIDs.contains($0.id) }
                         if !visible.isEmpty {
-                            eventStackHeader(stack, visibleCount: visible.count,
+                            eventStackHeader(stack, visible: visible,
                                              canMerge: filter == .all && previousStackIDs.contains(stack.id))
                             if !collapsedEventStacks.contains(stack.id) {
                                 ForEach(visible) { photo in
@@ -1026,7 +1033,8 @@ private struct ContentView: View {
         .id(photo.id)
     }
 
-    private func eventStackHeader(_ stack: PhotoEventStack, visibleCount: Int, canMerge: Bool) -> some View {
+    private func eventStackHeader(_ stack: PhotoEventStack, visible: [Photo], canMerge: Bool) -> some View {
+        let visibleCount = visible.count
         let title = stack.start?.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, timeZone: .gmt))
         let isCollapsed = collapsedEventStacks.contains(stack.id)
         let toggle: () -> Void = {
@@ -1055,9 +1063,12 @@ private struct ContentView: View {
             }
             .buttonStyle(.plain)
             .accessibilityValue(Text("\(isCollapsed ? "Свёрнуто" : "Раскрыто"). Снимков: \(visibleCount)"))
-            if canMerge {
+            if canMerge || visibleCount >= 2 {
                 Menu {
-                    Button("Объединить с предыдущей стопкой") { mergeEventStack(stack.id) }
+                    if visibleCount >= 2 { seriesQualityAction(for: visible) }
+                    if canMerge {
+                        Button("Объединить с предыдущей стопкой") { mergeEventStack(stack.id) }
+                    }
                 } label: {
                     Group {
                         if let icon = Self.eventStackActionsIcon {
@@ -2148,6 +2159,16 @@ private struct ContentView: View {
         }
     }
 
+    private func seriesQualityAction(for targets: [Photo]) -> some View {
+        Button("Лучший кадр серии…") {
+            guard targets.count >= 2, !busy, !refreshInProgress else { return }
+            runScan("Анализируем резкость, экспозицию и смаз…", failureTitle: "Не удалось оценить кадры") {
+                try PhotoSeriesQuality.analyze(targets)
+            } review: { .seriesQuality($0) }
+        }
+        .disabled(targets.count < 2 || safeMode || busy || refreshInProgress)
+    }
+
     private func runScan<Result: Sendable>(
         _ title: String,
         failureTitle: String = "Не удалось завершить поиск",
@@ -2250,6 +2271,7 @@ private enum PendingResize {
 private enum ReviewSheet: Identifiable {
     case cleanup(CleanupPlan, challenge: SelectionCleanupChallenge? = nil)
     case matches(MatchKind, MatchResult)
+    case seriesQuality(PhotoSeriesQuality)
     case integrity(IntegrityResult)
     case info(Photo)
     case rename(PhotoRenameFolder)
@@ -2271,6 +2293,7 @@ private enum ReviewSheet: Identifiable {
         case .resize: return "resize"
         case .compress: return "compress"
         case .resizeComparison: return "resizeComparison"
+        case .seriesQuality: return "seriesQuality"
         }
     }
 }
@@ -2532,6 +2555,7 @@ struct PhotoPreview: View {
     var onInfo: (() -> Void)? = nil
     var onRevealInFinder: (() -> Void)? = nil
     var onFullScreen: (() -> Void)? = nil
+    var removeButton: PhotoRemoveButton? = nil
     var onDetails: ((PhotoPreviewMetadata?) -> Void)? = nil
     var onDisplayed: (() -> Void)? = nil
     var comparisonCamera: Binding<PhotoComparisonCamera>? = nil
@@ -2548,7 +2572,8 @@ struct PhotoPreview: View {
                         } else if allowsZoom {
                             ZoomablePhoto(image: image, name: photo.name, showsControls: showsZoomControls,
                                           favoriteButton: favoriteButton, onRotate: onRotate,
-                                          onInfo: onInfo, onRevealInFinder: onRevealInFinder, onFullScreen: onFullScreen)
+                                          onInfo: onInfo, onRevealInFinder: onRevealInFinder, onFullScreen: onFullScreen,
+                                          removeButton: removeButton)
                         } else {
                             Image(decorative: image, scale: 1, orientation: .up)
                                 .resizable()
@@ -2561,11 +2586,12 @@ struct PhotoPreview: View {
                     VStack(spacing: 8) {
                         Text("Не удалось показать фото").foregroundStyle(.secondary)
                             .frame(maxHeight: .infinity)
-                        if favoriteButton != nil || onInfo != nil || onRevealInFinder != nil {
+                        if favoriteButton != nil || onInfo != nil || onRevealInFinder != nil || removeButton != nil {
                             HStack {
                                 if let favoriteButton { favoriteButton }
                                 if let onInfo { PhotoInfoButton(action: onInfo) }
                                 if let onRevealInFinder { PhotoFinderButton(action: onRevealInFinder) }
+                                if let removeButton { removeButton }
                             }
                         }
                     }

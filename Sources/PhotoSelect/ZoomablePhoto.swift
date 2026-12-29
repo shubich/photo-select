@@ -11,6 +11,7 @@ struct ZoomablePhoto: View {
     var onInfo: (() -> Void)? = nil
     var onRevealInFinder: (() -> Void)? = nil
     var onFullScreen: (() -> Void)? = nil
+    var removeButton: PhotoRemoveButton? = nil
     @State private var request: ZoomRequest?
 
     var body: some View {
@@ -41,6 +42,7 @@ struct ZoomablePhoto: View {
             Button("По размеру окна") {
                 request = ZoomRequest(multiplier: nil)
             }
+            if let removeButton { removeButton }
             if let onRotate {
                 Divider().frame(height: 16)
                 PhotoRotationButtons(onRotate: onRotate)
@@ -60,6 +62,19 @@ struct ZoomablePhoto: View {
                 .help("На весь экран")
             }
         }
+    }
+}
+
+struct PhotoRemoveButton: View {
+    let canRemove: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(role: .destructive, action: action) {
+            Label("Удалить", systemImage: "trash")
+        }
+        .help("Проверить перенос выбранного снимка (Delete / Backspace)")
+        .disabled(!canRemove)
     }
 }
 
@@ -145,6 +160,8 @@ private struct NativePhotoViewport: NSViewRepresentable {
 }
 
 private final class PhotoZoomScrollView: NSScrollView {
+    private var dragPoint: CGPoint?
+
     init(image: CGImage, name: String) {
         super.init(frame: .zero)
         drawsBackground = false
@@ -162,6 +179,7 @@ private final class PhotoZoomScrollView: NSScrollView {
         let reset = NSClickGestureRecognizer(target: self, action: #selector(resetZoom))
         reset.numberOfClicksRequired = 2
         photoView.addGestureRecognizer(reset)
+        photoView.addGestureRecognizer(NSPanGestureRecognizer(target: self, action: #selector(dragPhoto(_:))))
         documentView = photoView
     }
 
@@ -184,6 +202,33 @@ private final class PhotoZoomScrollView: NSScrollView {
         let step = min(max(delta, -3), 3)
         let point = contentView.convert(event.locationInWindow, from: nil)
         setMagnification(magnification * pow(1.12, step), centeredAt: point)
+    }
+
+    @objc private func dragPhoto(_ gesture: NSPanGestureRecognizer) {
+        let point = gesture.location(in: self)
+        switch gesture.state {
+        case .began:
+            dragPoint = point
+        case .changed:
+            if let dragPoint, magnification > minMagnification {
+                pan(from: dragPoint, to: point)
+            }
+            dragPoint = point
+        default:
+            dragPoint = nil
+        }
+    }
+
+    private func pan(from start: CGPoint, to end: CGPoint) {
+        let clip = contentView
+        // Convert both points against the current viewport so scrolling doesn't affect the drag delta.
+        let from = clip.convert(start, from: self)
+        let to = clip.convert(end, from: self)
+        var proposed = clip.bounds
+        proposed.origin.x += from.x - to.x
+        proposed.origin.y += from.y - to.y
+        clip.scroll(to: clip.constrainBoundsRect(proposed).origin)
+        reflectScrolledClipView(clip)
     }
 
     func zoom(by multiplier: CGFloat) {

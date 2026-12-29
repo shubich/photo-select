@@ -7,6 +7,65 @@ import XCTest
 @testable import PhotoSelection
 
 final class PhotoSelectionTests: XCTestCase {
+    func testSeriesQualityPrefersSharpWellExposedFrameOverBlurAndClipping() throws {
+        try withFolder { folder in
+            let sharp = try makeQualityImage("sharp.png", in: folder, transition: 0, exposure: 0)
+            let blurred = try makeQualityImage("blurred.png", in: folder, transition: 5, exposure: 0)
+            let dark = try makeQualityImage("dark.png", in: folder, transition: 0, exposure: -0.65)
+            let broken = try Photo(url: makeFile("broken.png", in: folder))
+            let result = try PhotoSeriesQuality.analyze([blurred, broken, dark, sharp])
+            let entries = Dictionary(uniqueKeysWithValues: result.ranked.map { ($0.id, $0) })
+            let sharpEntry = try XCTUnwrap(entries[sharp.id])
+            let blurredEntry = try XCTUnwrap(entries[blurred.id])
+            let darkEntry = try XCTUnwrap(entries[dark.id])
+
+            XCTAssertEqual(result.recommended?.id, sharp.id)
+            XCTAssertGreaterThan(sharpEntry.sharpness, blurredEntry.sharpness)
+            XCTAssertLessThan(try XCTUnwrap(sharpEntry.blur), try XCTUnwrap(blurredEntry.blur))
+            XCTAssertGreaterThan(sharpEntry.exposure, darkEntry.exposure)
+            XCTAssertTrue(try XCTUnwrap(result.failures.first).hasPrefix("broken.png:"))
+            XCTAssertNoThrow(try sharp.verifyUnchanged())
+        }
+    }
+
+    func testSeriesQualityDoesNotRecommendATieOrTheOnlyReadableFrame() throws {
+        try withFolder { folder in
+            let first = try makeQualityImage("first.png", in: folder, transition: 0, exposure: 0)
+            let second = try makeQualityImage("second.png", in: folder, transition: 0, exposure: 0)
+            let broken = try Photo(url: makeFile("broken.png", in: folder))
+            let tied = try PhotoSeriesQuality.analyze([second, first])
+            XCTAssertEqual(tied.ranked.map(\.id), [second.id, first.id])
+            XCTAssertNil(tied.recommended)
+            XCTAssertNil(try PhotoSeriesQuality.analyze([first, broken]).recommended)
+
+            let remaining = tied.excluding([second.id])
+            XCTAssertEqual(remaining.ranked.map(\.id), [first.id])
+            XCTAssertNil(remaining.recommended)
+        }
+    }
+
+    private func makeQualityImage(_ name: String, in folder: URL, transition: Int, exposure: CGFloat) throws -> Photo {
+        let size = 128
+        let context = try XCTUnwrap(CGContext(
+            data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue
+        ))
+        for x in 0..<size {
+            let block = x / 16
+            let distance = CGFloat(x % 16) + 0.5
+            let fraction = transition == 0 ? 0 : max(0, 0.5 - min(distance, 16 - distance) / CGFloat(2 * transition))
+            let tone = block.isMultiple(of: 2) ? fraction : 1 - fraction
+            let shade = min(1, max(0, 0.15 + 0.7 * tone + exposure))
+            context.setFillColor(gray: shade, alpha: 1)
+            context.fill(CGRect(x: x, y: 0, width: 1, height: size))
+        }
+        let url = folder.appendingPathComponent(name)
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, try XCTUnwrap(context.makeImage()), nil)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        return try Photo(url: url)
+    }
+
     func testComparisonStartsWithAnotherSelectedFrameAndSkipsThePinnedReference() throws {
         try withFolder { folder in
             let paths = try (1...4).map { try makeFile("photo\($0).jpg", in: folder) }
@@ -1153,6 +1212,70 @@ final class PhotoSelectionTests: XCTestCase {
             let result = try PhotoMatches.scan(photos, for: .duplicates)
             XCTAssertEqual(result.groups.map { $0.photos.map(\.id) }, [[first, copy]])
             XCTAssertTrue(result.failures.isEmpty)
+        }
+    }
+
+    func testVisualDuplicatesAcrossFormatsSizesRotationsAndFrames() throws {
+        try withFolder { folder in
+            let original = try makeImage("scene.jpg", in: folder, offset: 0, type: .jpeg, height: 192)
+            let source = try XCTUnwrap(CGImageSourceCreateWithURL(original as CFURL, nil))
+            let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+            let variants: [(String, UTType, Int, Int, (CGContext) -> Void)] = [
+                ("scene.heic", .heic, 256, 192, { $0.draw(image, in: CGRect(x: 0, y: 0, width: 256, height: 192)) }),
+                ("small.jpg", .jpeg, 128, 96, { $0.draw(image, in: CGRect(x: 0, y: 0, width: 128, height: 96)) }),
+                ("rotated.png", .png, 192, 256, {
+                    $0.translateBy(x: 192, y: 0)
+                    $0.rotate(by: .pi / 2)
+                    $0.draw(image, in: CGRect(x: 0, y: 0, width: 256, height: 192))
+                }),
+                ("screenshot.png", .png, 322, 270, {
+                    $0.setFillColor(gray: 0.12, alpha: 1)
+                    $0.fill(CGRect(x: 0, y: 0, width: 322, height: 270))
+                    $0.draw(image, in: CGRect(x: 22, y: 50, width: 256, height: 192))
+                }),
+            ]
+            for (name, type, width, height, draw) in variants {
+                let context = try XCTUnwrap(CGContext(
+                    data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                    space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+                ))
+                draw(context)
+                let variant = folder.appendingPathComponent(name)
+                let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(
+                    variant as CFURL, type.identifier as CFString, 1, nil
+                ))
+                CGImageDestinationAddImage(destination, try XCTUnwrap(context.makeImage()), nil)
+                XCTAssertTrue(CGImageDestinationFinalize(destination))
+                let photos = try [variant, original].map(Photo.init(url:))
+                let result = try PhotoMatches.scan(photos, for: .visualDuplicates)
+                XCTAssertEqual(result.groups.map { Set($0.photos.map(\.id)) }, [Set([original, variant])], name)
+                XCTAssertTrue(result.failures.isEmpty, name)
+                XCTAssertTrue(try PhotoMatches.scan(photos, for: .duplicates).groups.isEmpty, name)
+            }
+        }
+    }
+
+    func testVisualDuplicatesExcludeExactOnlyGroupsAndDifferentFrames() throws {
+        try withFolder { folder in
+            let first = try makeImage("scene.png", in: folder, offset: 0)
+            let exactCopy = folder.appendingPathComponent("exact.png")
+            try FileManager.default.copyItem(at: first, to: exactCopy)
+            let shifted = try makeImage("reframed.png", in: folder, offset: 24)
+            let unrelated = try makeImage("checker.png", in: folder, offset: nil)
+            let broken = try makeFile("broken.jpg", in: folder)
+            let photos = try [first, exactCopy, shifted, unrelated, broken].map(Photo.init(url:))
+            let result = try PhotoMatches.scan(photos, for: .visualDuplicates)
+            XCTAssertTrue(result.groups.isEmpty)
+            XCTAssertEqual(result.failures.count, 1)
+            XCTAssertTrue(result.failures.first?.hasPrefix("broken.jpg:") == true)
+
+            let reencoded = try makeImage("scene.jpg", in: folder, offset: 0, type: .jpeg)
+            let mixed = try PhotoMatches.scan(photos + [Photo(url: reencoded)], for: .visualDuplicates)
+            let group = try XCTUnwrap(mixed.groups.first)
+            XCTAssertEqual(mixed.groups.count, 1)
+            XCTAssertEqual(Set(group.photos.map(\.id)), [first, exactCopy, reencoded])
+            XCTAssertTrue(group.initialSelection(for: .visualDuplicates).isEmpty)
+            XCTAssertNil(group.cleanup(keeping: [], for: .visualDuplicates))
         }
     }
 
