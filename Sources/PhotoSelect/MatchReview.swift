@@ -14,13 +14,14 @@ struct MatchReview: View {
     @State private var selection: Set<URL>?
     @State private var plan: CleanupPlan?
     @State private var enlargedIndex: Int?
+    @State private var comparison: PhotoComparison?
     @State private var cleaningGroup = false
     @State private var partiallyCleanedGroup: PhotoGroup?
     @State private var groupFailure: String?
     @State private var movedSummary = PhotoStorageSummary()
 
     var body: some View {
-        content.interactiveDismissDisabled(cleaningGroup)
+        content.interactiveDismissDisabled(cleaningGroup || comparison != nil)
     }
 
     private var showsSummary: Bool { groupIndex == result.groups.count }
@@ -35,6 +36,20 @@ struct MatchReview: View {
                          onConfirm: confirm, onCancel: { self.plan = nil })
         } else if let enlargedIndex {
             enlargedPreview(partiallyCleanedGroup ?? result.groups[groupIndex], at: enlargedIndex)
+        } else if let comparison {
+            PhotoComparisonView(comparison: comparison, onStep: { self.comparison?.step($0) },
+                                onSwap: { self.comparison?.swap() }, onClose: { self.comparison = nil })
+                .frame(width: 1040, height: 640)
+                .background(WindowKeyMonitor { key, isRepeat in
+                    if let direction = photoStep(for: key) {
+                        self.comparison?.step(direction)
+                    } else if key == 0x1B {
+                        if !isRepeat { self.comparison = nil }
+                    } else {
+                        return false
+                    }
+                    return true
+                })
         } else {
             VStack(alignment: .leading, spacing: 12) {
                 Text(kind == .duplicates ? "Точные дубликаты" : "Похожие снимки")
@@ -138,13 +153,23 @@ struct MatchReview: View {
                                 }
                             }
                             .disabled(kind == .duplicates && !protected.isEmpty)
-                            Button {
-                                enlargedIndex = index
-                            } label: {
-                                Label("Увеличить", systemImage: "magnifyingglass")
+                            HStack {
+                                if kind == .similar {
+                                    Button {
+                                        comparison = PhotoComparison(photos: group.photos, reference: photo.id, selected: kept)
+                                    } label: {
+                                        Label("Сравнить", systemImage: "rectangle.split.2x1")
+                                    }
+                                    .accessibilityLabel("Сравнить: \(photo.name)")
+                                }
+                                Button {
+                                    enlargedIndex = index
+                                } label: {
+                                    Label("Увеличить", systemImage: "magnifyingglass")
+                                }
+                                .accessibilityLabel("Увеличить: \(photo.name)")
                             }
                             .buttonStyle(.borderless)
-                            .accessibilityLabel("Увеличить: \(photo.name)")
                         }
                     }
                 }
