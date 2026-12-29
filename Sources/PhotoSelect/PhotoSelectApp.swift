@@ -6,6 +6,8 @@ import SwiftUI
 
 @main
 struct PhotoSelectApp: App {
+    static let mainWindowID = "main"
+
     @NSApplicationDelegateAdaptor(PhotoSelectDelegate.self) private var delegate
     @State private var fileWriteInProgress = false
     @State private var resetBlocked = false
@@ -13,11 +15,12 @@ struct PhotoSelectApp: App {
     @State private var shortcutMode: PhotoShortcutMode = .welcome
 
     var body: some Scene {
-        Window("Фотоотбор", id: "main") {
+        Window("Фотоотбор", id: Self.mainWindowID) {
             ContentView(fileWriteInProgress: $fileWriteInProgress, resetBlocked: $resetBlocked,
                         currentShortcutMode: $shortcutMode)
                 .id(dataGeneration)
                 .frame(minWidth: 1130, minHeight: 500)
+                .modifier(MainWindowReopen(delegate: delegate))
         }
         .defaultSize(width: 1150, height: 700)
         .commands {
@@ -42,6 +45,15 @@ struct PhotoSelectApp: App {
                 dataGeneration = UUID()
             }
         }
+    }
+}
+
+private struct MainWindowReopen: ViewModifier {
+    @Environment(\.openWindow) private var openWindow
+    let delegate: PhotoSelectDelegate
+
+    func body(content: Content) -> some View {
+        content.onAppear { delegate.openWindow = openWindow }
     }
 }
 
@@ -279,6 +291,14 @@ private struct PhotoSelectSettings: View {
 }
 
 private final class PhotoSelectDelegate: NSObject, NSApplicationDelegate {
+    var openWindow: OpenWindowAction?
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        guard !flag, let openWindow else { return true }
+        openWindow(id: PhotoSelectApp.mainWindowID)
+        return false
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         let bundle = Bundle.main.bundleURL.pathExtension == "app" ? Bundle.main : Bundle.module
         guard let url = bundle.url(forResource: "PhotoSelect", withExtension: "icns"),
