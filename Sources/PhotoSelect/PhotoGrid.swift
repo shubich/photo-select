@@ -10,12 +10,18 @@ enum PhotoGridLayout {
         let contentWidth = viewportWidth - 2 * padding - CGFloat(columns - 1) * spacing
         return floor(contentWidth / CGFloat(columns))
     }
+
+    static func columnCount(for tileWidth: CGFloat, in viewportWidth: CGFloat) -> Int {
+        let contentWidth = viewportWidth - 2 * padding
+        return max(1, Int(floor((contentWidth + spacing) / (tileWidth + spacing))))
+    }
 }
 
 struct PhotoGrid<Actions: View>: View {
     let photos: [Photo]
     let selection: PhotoListSelection
     let tileWidth: CGFloat
+    let columnCount: Int
     let isVisible: Bool
     let onOpen: (URL) -> Void
     let onSelect: (URL, NSEvent.ModifierFlags) -> Void
@@ -24,7 +30,7 @@ struct PhotoGrid<Actions: View>: View {
     @State private var lastVisibleSelection: URL?
 
     var body: some View {
-        let columns = [GridItem(.adaptive(minimum: tileWidth, maximum: tileWidth), spacing: PhotoGridLayout.spacing)]
+        let columns = Array(repeating: GridItem(.fixed(tileWidth), spacing: PhotoGridLayout.spacing), count: columnCount)
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVGrid(columns: columns, spacing: PhotoGridLayout.spacing) {

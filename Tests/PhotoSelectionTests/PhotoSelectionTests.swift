@@ -121,6 +121,33 @@ final class PhotoSelectionTests: XCTestCase {
         }
     }
 
+    func testPhotoGridArrowsWrapAcrossRowsAndMoveVerticallyInTheSameColumn() throws {
+        try withFolder { folder in
+            let visible = try (1...7).map { try makeFile("photo\($0).jpg", in: folder) }
+            var selection = PhotoListSelection()
+
+            selection.stepInGrid(.down, columns: 3, in: visible)
+            XCTAssertEqual(selection.preview, visible[0])
+            selection.select(visible[2])
+            selection.stepInGrid(.right, columns: 3, in: visible)
+            XCTAssertEqual(selection.ids, [visible[3]])
+            selection.stepInGrid(.left, columns: 3, in: visible)
+            XCTAssertEqual(selection.preview, visible[2])
+            selection.stepInGrid(.down, columns: 3, in: visible)
+            XCTAssertEqual(selection.preview, visible[5])
+            selection.stepInGrid(.down, columns: 3, in: visible)
+            XCTAssertEqual(selection.preview, visible[5])
+            selection.stepInGrid(.up, columns: 3, in: visible)
+            XCTAssertEqual(selection.preview, visible[2])
+            selection.stepInGrid(.up, columns: 3, in: visible)
+            XCTAssertEqual(selection.preview, visible[2])
+            selection.stepInGrid(.down, columns: 4, in: visible)
+            XCTAssertEqual(selection.preview, visible[6])
+            selection.stepInGrid(.right, columns: 4, in: visible)
+            XCTAssertEqual(selection.preview, visible[6])
+        }
+    }
+
     func testListSelectionPreviewsAddedRowsAndDoesNotRestoreHiddenRows() throws {
         try withFolder { folder in
             let ids = try (1...5).map { try makeFile("photo\($0).jpg", in: folder) }

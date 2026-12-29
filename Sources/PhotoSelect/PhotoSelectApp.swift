@@ -192,6 +192,7 @@ private struct ContentView: View {
     @State private var folder: URL?
     @State private var photos: [Photo] = []
     @State private var listSelection = PhotoListSelection()
+    @State private var overviewColumnCount = 1
     @State private var favoritePaths = Set(UserDefaults.standard.stringArray(forKey: favoritePathsKey) ?? [])
     @State private var sidebarSection: SidebarSection = .folder
     @State private var sidebarExpanded = true
@@ -287,8 +288,21 @@ private struct ContentView: View {
                 return false
             }
             if let offset = photoStep(for: key) {
-                guard !browsePhotos.isEmpty, reviewSheet == nil, notice == nil else { return false }
-                if !busy { step(offset) }
+                let entries = browsePhotos
+                guard !entries.isEmpty, reviewSheet == nil, notice == nil else { return false }
+                if !busy {
+                    if showsPreview {
+                        step(offset)
+                    } else {
+                        let direction: PhotoListSelection.GridDirection
+                        switch key {
+                        case NSUpArrowFunctionKey: direction = .up
+                        case NSDownArrowFunctionKey: direction = .down
+                        default: direction = offset < 0 ? .left : .right
+                        }
+                        listSelection.stepInGrid(direction, columns: overviewColumnCount, in: entries.map(\.id))
+                    }
+                }
                 return true
             }
             switch key {
@@ -933,10 +947,12 @@ private struct ContentView: View {
             GeometryReader { geometry in
                 // Leave room for a scrollbar even when macOS is set to always show it.
                 let scrollbar = NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy)
+                let viewportWidth = geometry.size.width - scrollbar
                 let minimum = Self.minimumOverviewTileWidth
-                let maximum = PhotoGridLayout.tileWidth(for: 3, in: geometry.size.width - scrollbar)
+                let maximum = PhotoGridLayout.tileWidth(for: 3, in: viewportWidth)
                 let zoomSpan = max(1, maximum - minimum)
                 let tileWidth = minimum + photoOverviewZoom * zoomSpan
+                let columnCount = PhotoGridLayout.columnCount(for: tileWidth, in: viewportWidth)
                 VStack(alignment: .leading, spacing: 0) {
                     HStack {
                         Text("Обзор фото").font(.headline)
@@ -955,7 +971,7 @@ private struct ContentView: View {
                     .padding(.horizontal, 8)
                     .padding(.top, 16)
                     .padding(.bottom, 8)
-                    PhotoGrid(photos: entries, selection: listSelection, tileWidth: tileWidth,
+                    PhotoGrid(photos: entries, selection: listSelection, tileWidth: tileWidth, columnCount: columnCount,
                               isVisible: isVisible, onOpen: openPreview) { id, modifiers in
                         guard !busy, !showsPreview, reviewSheet == nil, notice == nil else { return }
                         isPreviewOpen = false
@@ -964,6 +980,8 @@ private struct ContentView: View {
                     } actions: { photo in
                         photoContextMenu(photo)
                     }
+                    .onAppear { overviewColumnCount = columnCount }
+                    .onChange(of: columnCount) { overviewColumnCount = $0 }
                     .background {
                         if isVisible {
                             PhotoOverviewZoomMonitor { factor in

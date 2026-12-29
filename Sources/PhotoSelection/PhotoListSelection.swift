@@ -1,6 +1,10 @@
 import Foundation
 
 public struct PhotoListSelection {
+    public enum GridDirection {
+        case left, right, up, down
+    }
+
     public private(set) var ids: Set<URL> = []
     public private(set) var preview: URL?
     private var gridRangeAnchor: URL?
@@ -15,6 +19,22 @@ public struct PhotoListSelection {
         ids = id.map { [$0] } ?? []
         preview = id
         gridRangeAnchor = nil
+    }
+
+    public mutating func stepInGrid(_ direction: GridDirection, columns: Int, in visible: [URL]) {
+        guard let current = preview, let index = visible.firstIndex(of: current) else {
+            if let first = visible.first { select(first) }
+            return
+        }
+        let offset: Int
+        switch direction {
+        case .left: offset = -1
+        case .right: offset = 1
+        case .up: offset = -columns
+        case .down: offset = columns
+        }
+        let target = index + offset
+        if visible.indices.contains(target) { select(visible[target]) }
     }
 
     public mutating func selectTile(_ id: URL, in visible: [URL], extendingRange: Bool, toggling: Bool) {
