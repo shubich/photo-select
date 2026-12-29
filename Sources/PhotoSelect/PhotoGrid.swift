@@ -71,7 +71,8 @@ struct PhotoGrid<Actions: View>: View {
                 onSelect(photo.id, modifiers)
             }
         } label: {
-            PhotoThumbnail(url: photo.url, width: tileWidth - 8, height: (tileWidth - 8) * 0.75)
+            PhotoThumbnail(url: photo.url, width: tileWidth - 8, height: (tileWidth - 8) * 0.75,
+                           quarterTurns: photo.previewQuarterTurns)
                 .id(photo.fileVersion)
                 .overlay(alignment: .bottom) {
                     HStack(spacing: 2) {

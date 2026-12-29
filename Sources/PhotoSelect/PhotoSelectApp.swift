@@ -7,16 +7,17 @@ import SwiftUI
 @main
 struct PhotoSelectApp: App {
     @NSApplicationDelegateAdaptor(PhotoSelectDelegate.self) private var delegate
+    @State private var fileWriteInProgress = false
 
     var body: some Scene {
         Window("Фотоотбор", id: "main") {
-            ContentView()
+            ContentView(fileWriteInProgress: $fileWriteInProgress)
                 .frame(minWidth: 1130, minHeight: 500)
         }
         .defaultSize(width: 1150, height: 700)
 
         Settings {
-            PhotoSelectSettings()
+            PhotoSelectSettings(fileWriteInProgress: fileWriteInProgress)
         }
     }
 }
@@ -32,7 +33,24 @@ private enum CleanupProtectionSettings {
     static let thresholdKey = "selectionCleanupProtectionThreshold"
 }
 
+private enum RemovalSettings {
+    static let folderPathKey = "removedPhotosFolderPath"
+
+    static func destination(for path: String) -> PhotoRemovalDestination {
+        path.isEmpty ? .trash : .folder(URL(fileURLWithPath: path, isDirectory: true))
+    }
+}
+
+private enum FileSafetySettings {
+    static let safeModeKey = "safePhotoMode"
+    static let savesRotationKey = "savesPhotoRotation"
+}
+
 private struct PhotoSelectSettings: View {
+    let fileWriteInProgress: Bool
+    @AppStorage(FileSafetySettings.safeModeKey) private var safeMode = false
+    @AppStorage(FileSafetySettings.savesRotationKey) private var savesRotation = true
+    @AppStorage(RemovalSettings.folderPathKey) private var removalFolderPath = ""
     @AppStorage(SidebarDisplayMode.storageKey) private var sidebarDisplayMode: SidebarDisplayMode = .names
     @AppStorage(CleanupProtectionSettings.enabledKey) private var cleanupProtectionEnabled = true
     @AppStorage(CleanupProtectionSettings.thresholdKey) private var cleanupProtectionThreshold =
@@ -50,24 +68,69 @@ private struct PhotoSelectSettings: View {
                 .labelsHidden()
             }
             Divider()
-            Toggle(isOn: $cleanupProtectionEnabled) {
-                Text("Защита от случайного удаления при отборе")
-                    .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 6) {
+                Toggle("Безопасный режим", isOn: $safeMode)
+                Text("Отключает отбор на удаление, поиск и операции с файлами, кроме поворота. Оценки остаются доступны.")
+                    .foregroundStyle(.secondary)
+                Toggle("Сохранять поворот в файл", isOn: $savesRotation)
+                Text("Если выключено, поворот виден только в приложении до смены папки или выхода.")
+                    .foregroundStyle(.secondary)
             }
-            HStack(spacing: 8) {
-                Text("Запрашивать пример от")
-                TextField("Порог в фотографиях", value: Binding(
-                    get: { max(SelectionCleanupChallenge.minimumThreshold, cleanupProtectionThreshold) },
-                    set: { cleanupProtectionThreshold = max(SelectionCleanupChallenge.minimumThreshold, $0) }
-                ), format: .number.grouping(.never))
-                .labelsHidden()
-                .frame(width: 72)
-                Text("фото")
+            .fixedSize(horizontal: false, vertical: true)
+            .disabled(fileWriteInProgress)
+            Divider()
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Куда перемещать удалённые фото").font(.headline)
+                Text(removalFolderPath.isEmpty ? "Корзина macOS" : removalFolderPath)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(removalFolderPath)
+                HStack {
+                    Button("Выбрать папку…", action: chooseRemovalFolder)
+                    if !removalFolderPath.isEmpty {
+                        Button("Использовать Корзину") { removalFolderPath = "" }
+                    }
+                }
             }
-            .disabled(!cleanupProtectionEnabled)
+            .disabled(safeMode || fileWriteInProgress)
+            Divider()
+            Group {
+                Toggle(isOn: $cleanupProtectionEnabled) {
+                    Text("Защита от случайного удаления при отборе")
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                HStack(spacing: 8) {
+                    Text("Запрашивать пример от")
+                    TextField("Порог в фотографиях", value: Binding(
+                        get: { max(SelectionCleanupChallenge.minimumThreshold, cleanupProtectionThreshold) },
+                        set: { cleanupProtectionThreshold = max(SelectionCleanupChallenge.minimumThreshold, $0) }
+                    ), format: .number.grouping(.never))
+                    .labelsHidden()
+                    .frame(width: 72)
+                    Text("фото")
+                }
+                .disabled(!cleanupProtectionEnabled)
+            }
+            .disabled(safeMode)
         }
         .padding(20)
         .frame(width: 420)
+    }
+
+    private func chooseRemovalFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.prompt = "Выбрать"
+        panel.message = "Выберите папку для удалённых снимков, отличную от папки с исходными фото."
+        if case .folder(let folder) = RemovalSettings.destination(for: removalFolderPath) {
+            panel.directoryURL = folder
+        }
+        if panel.runModal() == .OK, let folder = panel.url {
+            removalFolderPath = folder.path
+        }
     }
 }
 
@@ -84,6 +147,10 @@ private final class PhotoSelectDelegate: NSObject, NSApplicationDelegate {
 }
 
 private struct ContentView: View {
+    @Binding var fileWriteInProgress: Bool
+    @AppStorage(FileSafetySettings.safeModeKey) private var safeMode = false
+    @AppStorage(FileSafetySettings.savesRotationKey) private var savesRotation = true
+    @AppStorage(RemovalSettings.folderPathKey) private var removalFolderPath = ""
     private enum CleanupMode: CaseIterable {
         case unmarked, rating
 
@@ -157,6 +224,7 @@ private struct ContentView: View {
     @State private var scanActivity: ScanActivity?
     @State private var refreshInProgress = false
 
+    private var removalDestination: PhotoRemovalDestination { RemovalSettings.destination(for: removalFolderPath) }
     private var selection: URL? { listSelection.preview }
     private var selectedIndex: Int? { photos.firstIndex { $0.id == selection } }
     private var favoritePhotos: [Photo] { photos.filter { favoritePaths.contains($0.url.path) } }
@@ -240,6 +308,7 @@ private struct ContentView: View {
                 }
                 return true
             case NSBackspaceCharacter, NSDeleteCharacter, NSDeleteFunctionKey:
+                if safeMode { return true }
                 return !isRepeat && reviewSelectedPhotos()
             default:
                 return false
@@ -248,13 +317,15 @@ private struct ContentView: View {
         .sheet(item: $reviewSheet, onDismiss: startPendingCompression) { sheet in
             switch sheet {
             case .cleanup(let plan, let challenge):
-                CleanupSheet(plan: plan, favoritePaths: favoritePaths, challenge: challenge, onConfirm: confirm,
+                CleanupSheet(plan: plan, destination: removalDestination, favoritePaths: favoritePaths,
+                             challenge: challenge, onConfirm: confirm,
                              onCancel: { reviewSheet = nil })
             case .matches(let kind, let result):
-                MatchReview(kind: kind, result: result, favoritePaths: favoritePaths, onCleanGroup: clean,
+                MatchReview(kind: kind, result: result, destination: removalDestination,
+                            favoritePaths: favoritePaths, onCleanGroup: clean,
                             onClose: { reviewSheet = nil })
             case .integrity(let result):
-                IntegrityReview(result: result, favoritePaths: favoritePaths,
+                IntegrityReview(result: result, destination: removalDestination, favoritePaths: favoritePaths,
                                 onConfirm: confirm, onClose: { reviewSheet = nil })
             case .info(let photo):
                 PhotoInfo(photo: photo, onClose: { reviewSheet = nil })
@@ -270,12 +341,23 @@ private struct ContentView: View {
                                  onCancel: { reviewSheet = nil })
             case .compress(let photos):
                 PhotoCompressionSheet(photos: photos, onConfirm: { preset, targets, keepingOriginals in
+                        reviewSheet = nil
+                        guard beginFileWrite() else { return }
                     pendingCompression = (targets, preset, keepingOriginals)
                     resizing = true
-                    reviewSheet = nil
                 }, onCancel: { reviewSheet = nil })
             }
-        }
+            }
+            .onChange(of: safeMode) { enabled in
+                guard enabled else { return }
+                scanActivity?.cancel()
+                confirmingKeepReset = false
+                if filter == .kept { setFilter(.all) }
+                switch reviewSheet {
+                case .cleanup, .matches, .integrity, .rename, .convert, .resize, .compress: reviewSheet = nil
+                default: break
+                }
+            }
         .alert(item: $notice) { notice in
             Alert(title: Text(notice.title), message: Text(notice.message))
         }
@@ -312,7 +394,7 @@ private struct ContentView: View {
                 if rotating {
                     ProgressView("Сохраняем поворот снимка…")
                 } else if cleaning {
-                    ProgressView("Переносим фото в Корзину…")
+                    ProgressView("Перемещаем фото…")
                 } else {
                     PhotoPreview(
                         photo: photo, maxPixels: 5120, showsName: false, allowsZoom: true, showsZoomControls: false,
@@ -410,14 +492,15 @@ private struct ContentView: View {
                             .disabled(photos.count < 2)
                         Button("Повреждённые снимки", action: scanIntegrity)
                     }
-                    .disabled(photos.isEmpty)
-                    .help("Поиск по всей открытой папке, независимо от фильтра")
+                    .disabled(safeMode || photos.isEmpty)
+                    .help(safeMode ? "Поиск недоступен в безопасном режиме"
+                          : "Поиск по всей открытой папке, независимо от фильтра")
                     Menu("Действия…") {
                         Button("Переименовать файлы…", action: prepareRename)
                         Button("Конвертировать HEIC в JPEG…") { prepareConversion() }
                             .disabled(!photos.contains(where: HEICConversion.supports))
                     }
-                    .disabled(photos.isEmpty)
+                    .disabled(safeMode || photos.isEmpty)
                     .help("Действия для всей открытой папки, независимо от фильтра")
                 }
                 .fixedSize(horizontal: true, vertical: false)
@@ -505,10 +588,11 @@ private struct ContentView: View {
 
     private var filterControls: some View {
         let options: [PhotoFilter] = [.all, .unreviewed, .reviewed, .kept, .rated, .unrated, .ratingRange(ratingFilter)]
+        let availableOptions = safeMode ? options.filter { $0 != .kept } : options
         return VStack(alignment: .leading, spacing: 6) {
             Menu {
                 Picker("Фильтр", selection: Binding(get: { filter }, set: setFilter)) {
-                    ForEach(options, id: \.self) { option in
+                    ForEach(availableOptions, id: \.self) { option in
                         Text(filterTitle(option)).tag(option)
                     }
                 }
@@ -552,7 +636,7 @@ private struct ContentView: View {
     }
 
     private func setFilter(_ newFilter: PhotoFilter) {
-        guard newFilter != filter else { return }
+        guard newFilter != filter, !safeMode || newFilter != .kept else { return }
         if case .ratingRange(let range) = newFilter { ratingFilter = range }
         if newFilter == .all { cleanupScope = .folder }
         else if filter == .all { cleanupScope = .currentSection }
@@ -562,12 +646,25 @@ private struct ContentView: View {
         restoreBrowseSelection(at: nil)
     }
 
+    private func resetFolderView() {
+        sidebarSection = .folder
+        sidebarExpanded = true
+        filter = .all
+        ratingFilter = 1...5
+        sort = PhotoSort()
+        cleanupScope = .folder
+        retainedUnreviewedSelection = nil
+        listSelection.select(nil)
+        closePreview()
+    }
+
     private func sidebarHeader<Title: View>(
         _ section: SidebarSection, refreshURL: URL? = nil, @ViewBuilder title: () -> Title
     ) -> some View {
         let expanded = sidebarExpanded && sidebarSection == section
         let iconSize: CGFloat = 24
-        let refreshSlot = iconSize + 8
+        let iconSpacing: CGFloat = 8
+        let iconSlot = iconSize + iconSpacing
         return Button {
             if sidebarSection == section {
                 sidebarExpanded.toggle()
@@ -581,7 +678,7 @@ private struct ContentView: View {
         } label: {
             HStack {
                 title()
-                    .padding(.trailing, refreshURL == nil ? 0 : refreshSlot)
+                    .padding(.trailing, refreshURL == nil ? 0 : 2 * iconSlot)
                 Spacer(minLength: 4)
                 Image(systemName: expanded ? "chevron.down" : "chevron.right")
                     .foregroundStyle(.secondary)
@@ -595,25 +692,34 @@ private struct ContentView: View {
         .accessibilityValue(expanded ? "Раскрыто" : "Свёрнуто")
         .overlay(alignment: .trailing) {
             if let refreshURL {
-                Button {
-                    Task { await refreshFolder(refreshURL) }
-                } label: {
-                    Group {
-                        if refreshInProgress {
-                            ProgressView()
-                                .controlSize(.small)
-                        } else {
-                            Image(systemName: "arrow.clockwise")
-                        }
+                HStack(spacing: iconSpacing) {
+                    Button(action: resetFolderView) {
+                        Image(systemName: "arrow.uturn.backward")
+                            .frame(width: iconSize, height: iconSize)
+                            .contentShape(Rectangle())
                     }
-                    .frame(width: iconSize, height: iconSize)
-                    .contentShape(Rectangle())
+                    .help("Сбросить фильтры, сортировку и выделение")
+                    .accessibilityLabel("Сбросить вид папки")
+                    Button {
+                        Task { await refreshFolder(refreshURL) }
+                    } label: {
+                        Group {
+                            if refreshInProgress {
+                                ProgressView()
+                                    .controlSize(.small)
+                            } else {
+                                Image(systemName: "arrow.clockwise")
+                            }
+                        }
+                        .frame(width: iconSize, height: iconSize)
+                        .contentShape(Rectangle())
+                    }
+                    .disabled(refreshInProgress)
+                    .help("Обновить список фотографий")
+                    .accessibilityLabel(refreshInProgress ? "Обновляем список фотографий" : "Обновить список фотографий")
                 }
                 .buttonStyle(.plain)
-                .disabled(refreshInProgress)
-                .help("Обновить список фотографий")
-                .accessibilityLabel(refreshInProgress ? "Обновляем список фотографий" : "Обновить список фотографий")
-                .padding(.trailing, refreshSlot)
+                .padding(.trailing, iconSlot)
             }
         }
     }
@@ -659,14 +765,16 @@ private struct ContentView: View {
                 Button("Сравнить снимки…", action: startComparison)
                     .disabled(targets.isEmpty || browsePhotos.count < 2 || refreshInProgress)
                 Button("Экспортировать оригиналы…") { exportSelection() }
+                    .disabled(safeMode)
                 Button("Сжать фото…") {
                     let photos = selectedPhotos
                     guard photos.contains(where: PhotoResize.supports) else { return }
                     reviewSheet = .compress(photos)
                 }
-                .disabled(!targets.contains(where: PhotoResize.supports))
+                .disabled(safeMode || !targets.contains(where: PhotoResize.supports))
                 Divider()
-                Button("В Корзину…", role: .destructive) { _ = reviewSelectedPhotos() }
+                Button("\(removalDestination.actionTitle)…", role: .destructive) { _ = reviewSelectedPhotos() }
+                    .disabled(safeMode)
             }
             .disabled(targets.isEmpty)
             .fixedSize()
@@ -687,7 +795,7 @@ private struct ContentView: View {
                             .help(photo.isReviewed ? "Просмотрено" : "Не просмотрено")
                             .accessibilityLabel(photo.keep ? "Оставить" : photo.isReviewed ? "Просмотрено" : "Не просмотрено")
                         if sidebarDisplayMode == .thumbnails {
-                            PhotoThumbnail(url: photo.url)
+                            PhotoThumbnail(url: photo.url, quarterTurns: photo.previewQuarterTurns)
                                 .id(photo.fileVersion)
                         }
                         Text(photo.name).lineLimit(1).truncationMode(.middle)
@@ -758,17 +866,17 @@ private struct ContentView: View {
             Label(isFavorite ? "Убрать из избранного" : "Добавить в избранное",
                   systemImage: isFavorite ? "star.fill" : "star")
         }
-        if PhotoResize.supports(photo) || HEICConversion.supports(photo) {
+        if !safeMode && (PhotoResize.supports(photo) || HEICConversion.supports(photo)) {
             Divider()
         }
-        if PhotoResize.supports(photo) {
+        if !safeMode && PhotoResize.supports(photo) {
             Button {
                 prepareResize(photo)
             } label: {
                 Label("Изменить разрешение…", systemImage: "arrow.up.left.and.arrow.down.right")
             }
         }
-        if HEICConversion.supports(photo) {
+        if !safeMode && HEICConversion.supports(photo) {
             Button {
                 prepareConversion(only: photo.id)
             } label: {
@@ -794,7 +902,7 @@ private struct ContentView: View {
         } else if exporting {
             ProgressView("Экспортируем оригиналы…")
         } else if busy {
-            ProgressView(loading ? "Открываем папку…" : "Переносим фото в Корзину…")
+            ProgressView(loading ? "Открываем папку…" : "Перемещаем фото…")
         } else if showsPreview, let index = selectedIndex {
             let photo = photos[index]
             PhotoPreview(
@@ -897,14 +1005,14 @@ private struct ContentView: View {
                 Spacer()
                 deleteButton
                 Button {
-                    updateSelectedPhotos { $0.keep = !allKept }
+                    setKeepMark(!allKept)
                 } label: {
                     Label(allKept ? "Отмечено: оставить" : "Оставить",
                           systemImage: allKept ? "checkmark.circle.fill" : "checkmark.circle")
                 }
                 .help("Отметить выбранные фото или снять отметку (пробел)")
                 .keyboardShortcut(.space, modifiers: [])
-                .disabled(targets.isEmpty)
+                .disabled(safeMode || targets.isEmpty)
                 HStack(spacing: 4) {
                     ForEach(1...5, id: \.self) { rating in
                         Button { rate(rating) } label: {
@@ -986,14 +1094,22 @@ private struct ContentView: View {
                 } message: {
                     Text("Все отметки «Оставить» в открытой папке будут сняты. Файлы, оценки, статус просмотра и избранное не изменятся.")
                 }
-                Button("Проверить перед удалением (\(candidates.count))", action: review)
-                    .fixedSize()
-                    .disabled(candidates.isEmpty || (activeRule == .unmarked && keptCount == 0))
-                    .help(activeRule == .unmarked && keptCount == 0
-                          ? "Сначала отметьте хотя бы одно фото, которое хотите оставить."
-                          : "Показать список фото перед переносом в Корзину. \(cleanupScopeDescription)")
+                if safeMode {
+                    Label("Безопасный режим", systemImage: "lock.shield")
+                        .foregroundStyle(.secondary)
+                        .fixedSize()
+                        .help("Отбор на удаление, поиск и операции с файлами, кроме поворота, недоступны")
+                } else {
+                    Button("Проверить перед удалением (\(candidates.count))", action: review)
+                        .fixedSize()
+                        .disabled(candidates.isEmpty || (activeRule == .unmarked && keptCount == 0))
+                        .help(activeRule == .unmarked && keptCount == 0
+                              ? "Сначала отметьте хотя бы одно фото, которое хотите оставить."
+                              : "Показать список фото перед перемещением. \(cleanupScopeDescription)")
+                }
             }
             .controlSize(.small)
+            .disabled(safeMode)
         }
         .disabled(busy)
     }
@@ -1025,8 +1141,9 @@ private struct ContentView: View {
             Label(count > 1 ? "Удалить (\(count))" : "Удалить", systemImage: "trash")
                 .labelStyle(.titleAndIcon)
         }
-        .help("Проверить выбранные фото перед переносом в Корзину (Delete / Backspace)")
-        .disabled(count == 0)
+        .help(safeMode ? "Удаление недоступно в безопасном режиме"
+              : "Проверить выбранные фото перед перемещением (Delete / Backspace)")
+        .disabled(safeMode || count == 0)
     }
 
     private func favoriteButton(for photo: Photo) -> PhotoFavoriteButton {
@@ -1129,7 +1246,13 @@ private struct ContentView: View {
         restoreBrowseSelection(at: previousIndex)
     }
 
+    private func setKeepMark(_ keep: Bool) {
+        guard !safeMode else { return }
+        updateSelectedPhotos { $0.keep = keep }
+    }
+
     private func resetKeepMarks() {
+        guard !safeMode else { return }
         for index in photos.indices where photos[index].keep {
             photos[index].keep = false
         }
@@ -1227,6 +1350,7 @@ private struct ContentView: View {
     }
 
     private func review() {
+        guard !safeMode else { return }
         let batch = candidates
         guard !batch.isEmpty, activeRule != .unmarked || keptCount > 0 else { return }
         let challenge = SelectionCleanupChallenge(photoCount: batch.count, enabled: cleanupProtectionEnabled,
@@ -1248,7 +1372,7 @@ private struct ContentView: View {
     }
 
     private func reviewSelectedPhotos() -> Bool {
-        guard !busy, reviewSheet == nil, notice == nil else { return false }
+        guard !safeMode, !busy, reviewSheet == nil, notice == nil else { return false }
         let targets = selectedPhotos
         guard let first = targets.first else { return false }
         if targets.count == 1 {
@@ -1263,10 +1387,15 @@ private struct ContentView: View {
 
     private func rotateSelectedPhoto(_ direction: PhotoRotation) {
         guard !busy, let index = selectedIndex else { return }
+        if !savesRotation {
+            photos[index].rotatePreview(direction)
+            return
+        }
+        guard beginFileWrite(allowInSafeMode: true) else { return }
         let photo = photos[index]
         rotating = true
         Task {
-            defer { rotating = false }
+            defer { rotating = false; fileWriteInProgress = false }
             do {
                 photos[index] = try await Task.detached(priority: .userInitiated) {
                     try photo.rotate(direction)
@@ -1294,7 +1423,7 @@ private struct ContentView: View {
     }
 
     private func prepareRename() {
-        guard !busy, let folder, !photos.isEmpty else { return }
+        guard !safeMode, !busy, let folder, !photos.isEmpty else { return }
         let snapshot = photos
         runScan("Читаем метаданные…", failureTitle: "Не удалось подготовить переименование") {
             try PhotoRenameFolder(folder: folder, photos: snapshot)
@@ -1303,9 +1432,10 @@ private struct ContentView: View {
 
     private func confirmRename(_ plan: PhotoRenamePlan) {
         reviewSheet = nil
+        guard beginFileWrite() else { return }
         renaming = true
         Task {
-            defer { renaming = false }
+            defer { renaming = false; fileWriteInProgress = false }
             let result = await Task.detached(priority: .userInitiated) { plan.apply() }.value
             if !result.renamed.isEmpty {
                 photos = photos.map { result.renamed[$0.id] ?? $0 }
@@ -1338,7 +1468,7 @@ private struct ContentView: View {
     }
 
     private func prepareConversion(only photoID: URL? = nil) {
-        guard !busy, let folder else { return }
+        guard !safeMode, !busy, let folder else { return }
         let conversion = HEICConversion(folder: folder, photos: photos, only: photoID)
         guard conversion.count > 0 else { return }
         reviewSheet = .convert(conversion)
@@ -1346,9 +1476,10 @@ private struct ContentView: View {
 
     private func confirmConversion(_ conversion: HEICConversion, keepingOriginals: Bool) {
         reviewSheet = nil
+        guard beginFileWrite() else { return }
         converting = true
         Task {
-            defer { converting = false }
+            defer { converting = false; fileWriteInProgress = false }
             do {
                 let previousIndex = browseSelectionIndex
                 let result = try await Task.detached(priority: .userInitiated) {
@@ -1382,7 +1513,7 @@ private struct ContentView: View {
 
     private func exportSelection() {
         let targets = selectedPhotos
-        guard !busy, !targets.isEmpty else { return }
+        guard !busy, !targets.isEmpty, beginFileWrite() else { return }
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
@@ -1390,10 +1521,13 @@ private struct ContentView: View {
         panel.prompt = "Экспортировать"
         panel.message = "Выберите папку для копий выбранных оригиналов."
         panel.directoryURL = folder?.deletingLastPathComponent()
-        guard panel.runModal() == .OK, let destination = panel.url else { return }
+        guard panel.runModal() == .OK, let destination = panel.url else {
+            fileWriteInProgress = false
+            return
+        }
         exporting = true
         Task {
-            defer { exporting = false }
+            defer { exporting = false; fileWriteInProgress = false }
             do {
                 let result = try await Task.detached(priority: .userInitiated) {
                     try PhotoCopies.export(targets, to: destination)
@@ -1411,7 +1545,7 @@ private struct ContentView: View {
         guard let request = pendingCompression else { return }
         pendingCompression = nil
         Task {
-            defer { resizing = false }
+            defer { resizing = false; fileWriteInProgress = false }
             let result = await Task.detached(priority: .userInitiated) {
                 PhotoCopies.compress(request.photos, using: request.preset)
             }.value
@@ -1433,7 +1567,7 @@ private struct ContentView: View {
     }
 
     private func prepareResize(_ photo: Photo) {
-        guard !busy else { return }
+        guard !safeMode, !busy else { return }
         runScan("Читаем разрешение снимка…", failureTitle: "Не удалось открыть снимок для изменения разрешения") {
             try PhotoResize(photo: photo)
         } review: { .resize($0) }
@@ -1441,9 +1575,10 @@ private struct ContentView: View {
 
     private func confirmResize(_ resize: PhotoResize, options: PhotoResize.Options, keepingOriginal: Bool) {
         reviewSheet = nil
+        guard beginFileWrite() else { return }
         resizing = true
         Task {
-            defer { resizing = false }
+            defer { resizing = false; fileWriteInProgress = false }
             do {
                 let previousIndex = browseSelectionIndex
                 let result = try await Task.detached(priority: .userInitiated) {
@@ -1484,46 +1619,61 @@ private struct ContentView: View {
         work: @escaping @Sendable () throws -> Result,
         review: @escaping (Result) -> ReviewSheet
     ) {
+        guard !safeMode else { return }
         let task = Task.detached(priority: .userInitiated, operation: work)
         scanActivity = ScanActivity(title: title, cancel: { task.cancel() })
         Task {
             defer { scanActivity = nil }
             do {
                 let result = try await task.value
-                if !task.isCancelled { reviewSheet = review(result) }
+                if !task.isCancelled, !safeMode { reviewSheet = review(result) }
             } catch is CancellationError {
                 return
             } catch {
-                notice = Notice(title: failureTitle, message: error.localizedDescription)
+                if !task.isCancelled { notice = Notice(title: failureTitle, message: error.localizedDescription) }
             }
         }
     }
 
-    private func confirm(_ plan: CleanupPlan) {
+    private func confirm(_ plan: CleanupPlan, destination: PhotoRemovalDestination) {
         reviewSheet = nil
         Task {
-            let result = await clean(plan)
+            guard let result = await clean(plan, destination: destination) else { return }
             if !result.failures.isEmpty {
                 notice = Notice(title: "Не все фото удалось переместить", message: result.failureMessage)
             } else if !plan.isSinglePhoto {
-                notice = Notice(title: "Фото в Корзине", message: result.summary.trashDescription)
+                notice = Notice(title: "Фото перемещены", message: result.movedDescription)
             }
         }
     }
 
-    private func clean(_ plan: CleanupPlan) async -> CleanupResult {
+    private func beginFileWrite(allowInSafeMode: Bool = false) -> Bool {
+        if safeMode && !allowInSafeMode {
+            notice = Notice(title: "Безопасный режим", message: "Эта операция с файлами недоступна.")
+            return false
+        }
+        if fileWriteInProgress {
+            notice = Notice(title: "Дождитесь завершения операции", message: "Приложение уже выполняет операцию с файлами.")
+            return false
+        }
+        fileWriteInProgress = true
+        return true
+    }
+
+    private func clean(_ plan: CleanupPlan, destination: PhotoRemovalDestination) async -> CleanupResult? {
+        guard beginFileWrite() else { return nil }
         cleaning = true
-        defer { cleaning = false }
+        defer { cleaning = false; fileWriteInProgress = false }
         let result = await Task.detached(priority: .userInitiated) {
             var moved = Set<URL>()
             var failures: [String] = []
             for batch in plan.batches where !batch.photos.isEmpty {
-                let result = batch.moveToTrash()
+                let result = batch.move(to: destination)
                 moved.formUnion(result.moved)
                 failures.append(contentsOf: result.failures)
             }
             let summary = PhotoStorageSummary(photos: plan.photos, including: moved)
-            return CleanupResult(moved: moved, failures: failures, summary: summary)
+            return CleanupResult(moved: moved, failures: failures, summary: summary, destination: destination)
         }.value
         let previousIndex = listSelection.ids.count <= 1 ? browseSelectionIndex : nil
         if plan.compressionFailures != nil {
@@ -1604,15 +1754,15 @@ struct CleanupPlan: Sendable {
         batches = [TrashBatch(photos: [photo])]
         isSinglePhoto = true
         explanation = photo.keep
-            ? "Снимок отмечен «Оставить». При подтверждении в Корзину попадёт только этот снимок."
-            : "В Корзину попадёт только текущий снимок."
+            ? "Снимок отмечен «Оставить». При подтверждении будет перемещён только этот снимок."
+            : "Будет перемещён только текущий снимок."
     }
 
     init(selectedPhotos photos: [Photo]) {
         batches = [TrashBatch(photos: photos)]
         explanation = photos.contains(where: \.keep)
-            ? "В Корзину попадут только выбранные фото. Отметка «Оставить» не защищает при явном удалении."
-            : "В Корзину попадут только выбранные фото."
+            ? "Будут перемещены только выбранные фото. Отметка «Оставить» не защищает при явном удалении."
+            : "Будут перемещены только выбранные фото."
     }
 
     init(compression: PhotoCopies, summary: String) {
@@ -1628,7 +1778,7 @@ struct CleanupPlan: Sendable {
 
     init(suspectPhotos: [Photo]) {
         batches = [TrashBatch(photos: suspectPhotos)]
-        explanation = "В списке только подозрительные снимки, которые вы вручную отметили для переноса в Корзину."
+        explanation = "В списке только подозрительные снимки, которые вы вручную отметили для переноса."
     }
 }
 
@@ -1636,10 +1786,31 @@ struct CleanupResult: Sendable {
     let moved: Set<URL>
     let failures: [String]
     let summary: PhotoStorageSummary
+    let destination: PhotoRemovalDestination
+
+    var movedDescription: String {
+        "Перемещено: \(summary.count) · \(summary.sizeDescription).\n\(destination.locationDescription)"
+    }
 
     var failureMessage: String {
         let details = failures.prefix(5).joined(separator: "\n")
-        return "\(summary.trashDescription)\nНе перемещено: \(failures.count).\n\n\(details)"
+        return "\(movedDescription)\nНе перемещено: \(failures.count).\n\n\(details)"
+    }
+}
+
+extension PhotoRemovalDestination {
+    var actionTitle: String {
+        switch self {
+        case .trash: "В Корзину"
+        case .folder: "Переместить в папку"
+        }
+    }
+
+    var locationDescription: String {
+        switch self {
+        case .trash: "Куда: Корзина macOS"
+        case .folder(let folder): "Куда: \(folder.path)"
+        }
     }
 }
 
@@ -1655,20 +1826,17 @@ extension PhotoStorageSummary {
         return size
     }
 
-    var trashDescription: String {
-        "Перемещено в Корзину: \(count) · \(sizeDescription). \(Self.trashNote)"
-    }
-
     static let trashNote = "Перенос в Корзину не освобождает место; указаны размеры файлов, а не объём освобождённого места."
 }
 
 struct CleanupSheet: View {
     let plan: CleanupPlan
+    let destination: PhotoRemovalDestination
     let favoritePaths: Set<String>
     var challenge: SelectionCleanupChallenge?
-    var previouslyTrashed: PhotoStorageSummary?
+    var previouslyMoved: PhotoStorageSummary?
     var cancelTitle = "Отмена"
-    let onConfirm: (CleanupPlan) -> Void
+    let onConfirm: (CleanupPlan, PhotoRemovalDestination) -> Void
     let onCancel: () -> Void
     @State private var protectFavorites = true
     @State private var answer = ""
@@ -1678,16 +1846,18 @@ struct CleanupSheet: View {
         !confirmed && photoCount > 0 && (challenge?.accepts(answer) ?? true)
     }
 
-    private func confirm(_ finalPlan: CleanupPlan, challenge: SelectionCleanupChallenge?) {
+    private func confirm(_ finalPlan: CleanupPlan, destination: PhotoRemovalDestination,
+                         challenge: SelectionCleanupChallenge?) {
         guard canConfirm(photoCount: finalPlan.photos.count, challenge: challenge) else { return }
         confirmed = true
-        onConfirm(finalPlan)
+        onConfirm(finalPlan, destination)
     }
 
     var body: some View {
         let isReplacingOriginals = plan.compressionFailures != nil
+        let target: PhotoRemovalDestination = isReplacingOriginals ? .trash : destination
         VStack(alignment: .leading, spacing: 14) {
-            Text(isReplacingOriginals ? "Заменить оригиналы уменьшенными копиями?" : "Переместить фото в Корзину?")
+            Text(isReplacingOriginals ? "Заменить оригиналы уменьшенными копиями?" : "Переместить фото?")
                 .font(.title2.bold())
             Text(plan.explanation)
             let protectedPlan = plan.excludingFavorites(favoritePaths)
@@ -1695,7 +1865,7 @@ struct CleanupSheet: View {
             let summary = PhotoStorageSummary(photos: finalPlan.photos)
             let favoriteCount = plan.photos.count - protectedPlan.photos.count
             let activeChallenge = challenge.flatMap { $0.isRequired(forPhotoCount: summary.count) ? $0 : nil }
-            let confirmAction = { confirm(finalPlan, challenge: activeChallenge) }
+            let confirmAction = { confirm(finalPlan, destination: target, challenge: activeChallenge) }
             if favoriteCount > 0 {
                 FavoriteProtectionToggle(isOn: Binding(get: { protectFavorites }, set: {
                     answer = ""
@@ -1716,14 +1886,20 @@ struct CleanupSheet: View {
                 Text("В группе останется фото: \(retainedCount + (protectFavorites ? favoriteCount : 0)).")
                     .foregroundStyle(.secondary)
             }
-            if let previouslyTrashed, previouslyTrashed.count > 0 {
-                Text("Уже перемещено в этом разборе: \(previouslyTrashed.count) · \(previouslyTrashed.sizeDescription)")
+            if let previouslyMoved, previouslyMoved.count > 0 {
+                Text("Уже перемещено в этом разборе: \(previouslyMoved.count) · \(previouslyMoved.sizeDescription)")
             }
-            Text(PhotoStorageSummary.trashNote)
+            Text(target.locationDescription)
+                .lineLimit(2)
+                .truncationMode(.middle)
+                .help(target.locationDescription)
                 .foregroundStyle(.secondary)
+            if case .trash = target {
+                Text(PhotoStorageSummary.trashNote).foregroundStyle(.secondary)
+            }
             List(finalPlan.photos) { photo in
                 HStack(spacing: 10) {
-                    PhotoThumbnail(url: photo.url, width: 88, height: 66)
+                    PhotoThumbnail(url: photo.url, width: 88, height: 66, quarterTurns: photo.previewQuarterTurns)
                         .id(photo.fileVersion)
                     Text(photo.name)
                         .lineLimit(1)
@@ -1746,7 +1922,7 @@ struct CleanupSheet: View {
                 Spacer()
                 Button(isReplacingOriginals ? "Оставить оригиналы" : cancelTitle, action: onCancel)
                     .keyboardShortcut(.cancelAction)
-                Button(isReplacingOriginals ? "Заменить оригиналы" : "В Корзину", role: .destructive, action: confirmAction)
+                Button(isReplacingOriginals ? "Заменить оригиналы" : target.actionTitle, role: .destructive, action: confirmAction)
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
                     .disabled(!canConfirm(photoCount: summary.count, challenge: activeChallenge))
@@ -1832,14 +2008,15 @@ struct PhotoPreview: View {
             if showsName { Text(photo.name).lineLimit(1).truncationMode(.middle) }
         }
         .padding(showsName ? 16 : 0)
-        .task {
+        .task(id: photo.previewQuarterTurns) {
             let url = photo.url
             let maxPixels = maxPixels
+            let quarterTurns = photo.previewQuarterTurns
             let readsDetails = onDetails != nil
             let result = await Task.detached(priority: .userInitiated) { () -> (image: CGImage?, metadata: PhotoPreviewMetadata?) in
                 guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return (nil, nil) }
                 let metadata = readsDetails ? PhotoPreviewMetadata(source: source) : nil
-                return (decodePhotoThumbnail(from: source, at: 0, maxPixels: maxPixels), metadata)
+                return (decodePhotoThumbnail(from: source, at: 0, maxPixels: maxPixels, quarterTurns: quarterTurns), metadata)
             }.value
             guard !Task.isCancelled else { return }
             image = result.image

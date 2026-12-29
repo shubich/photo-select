@@ -6,6 +6,8 @@ import UniformTypeIdentifiers
 
 public enum PhotoRotation: Sendable {
     case left, right
+
+    fileprivate var quarterTurns: Int { self == .right ? 1 : 3 }
 }
 
 public struct Photo: Identifiable, Sendable {
@@ -15,6 +17,7 @@ public struct Photo: Identifiable, Sendable {
     public var keep = false
     public var rating: Int?
     public var isReviewed = false
+    public private(set) var previewQuarterTurns = 0
     private let stamp: FileStamp
     public var byteCount: UInt64? { stamp.size }
     public var fileVersion: some Hashable { stamp }
@@ -28,6 +31,7 @@ public struct Photo: Identifiable, Sendable {
         self.url = url
         self.stamp = stamp
         copyReview(from: original)
+        previewQuarterTurns = original.previewQuarterTurns
     }
 
     public mutating func copyReview(from original: Photo) {
@@ -77,6 +81,12 @@ public struct Photo: Identifiable, Sendable {
 
     public func rotate(_ direction: PhotoRotation) throws -> Photo {
         try verifyUnchanged()
+        let offset = (previewQuarterTurns + direction.quarterTurns) % 4
+        if offset == 0 {
+            var updated = self
+            updated.previewQuarterTurns = 0
+            return updated
+        }
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
               let type = CGImageSourceGetType(source),
               CGImageSourceGetStatus(source) == .statusComplete,
@@ -89,7 +99,6 @@ public struct Photo: Identifiable, Sendable {
         let orientations: [CGImagePropertyOrientation] = [.up, .right, .down, .left,
                                                            .upMirrored, .rightMirrored, .downMirrored, .leftMirrored]
         guard let index = orientations.firstIndex(of: sourceOrientation) else { throw FileError.unsupportedRotation }
-        let offset = direction == .right ? 1 : 3
         let orientation = orientations[(index / 4) * 4 + (index + offset) % 4]
         let manager = FileManager.default
         let staging = try manager.url(for: .itemReplacementDirectory, in: .userDomainMask,
@@ -125,6 +134,10 @@ public struct Photo: Identifiable, Sendable {
         var updated = try Photo(url: url)
         updated.copyReview(from: self)
         return updated
+    }
+
+    public mutating func rotatePreview(_ direction: PhotoRotation) {
+        previewQuarterTurns = (previewQuarterTurns + direction.quarterTurns) % 4
     }
 
     private static func orientation(of source: CGImageSource) -> CGImagePropertyOrientation? {

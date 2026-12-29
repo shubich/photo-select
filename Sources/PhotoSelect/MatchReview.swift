@@ -5,8 +5,9 @@ import SwiftUI
 struct MatchReview: View {
     let kind: MatchKind
     let result: MatchResult
+    let destination: PhotoRemovalDestination
     let favoritePaths: Set<String>
-    let onCleanGroup: (CleanupPlan) async -> CleanupResult
+    let onCleanGroup: (CleanupPlan, PhotoRemovalDestination) async -> CleanupResult?
     let onClose: () -> Void
 
     @State private var groupIndex = 0
@@ -24,10 +25,11 @@ struct MatchReview: View {
 
     @ViewBuilder private var content: some View {
         if cleaningGroup {
-            ProgressView("Переносим снимки группы в Корзину…")
+            ProgressView("Перемещаем снимки группы…")
                 .frame(width: 500, height: 280)
         } else if let plan {
-            CleanupSheet(plan: plan, favoritePaths: favoritePaths, previouslyTrashed: movedSummary, cancelTitle: "Назад",
+            CleanupSheet(plan: plan, destination: destination, favoritePaths: favoritePaths,
+                         previouslyMoved: movedSummary, cancelTitle: "Назад",
                          onConfirm: confirm, onCancel: { self.plan = nil })
         } else if let enlargedIndex {
             enlargedPreview(partiallyCleanedGroup ?? result.groups[groupIndex], at: enlargedIndex)
@@ -48,7 +50,7 @@ struct MatchReview: View {
                 }
                 if result.groups.isEmpty || groupIndex == result.groups.count {
                     Text(result.groups.isEmpty ? "Совпадений среди проверенных фото не найдено."
-                         : "Группы просмотрены. \(movedSummary.trashDescription)")
+                         : "Группы просмотрены. Перемещено: \(movedSummary.count) · \(movedSummary.sizeDescription).")
                         .foregroundStyle(.secondary)
                     Spacer()
                     HStack {
@@ -161,14 +163,14 @@ struct MatchReview: View {
         }
     }
 
-    private func confirm(_ plan: CleanupPlan) {
+    private func confirm(_ plan: CleanupPlan, destination: PhotoRemovalDestination) {
         guard !cleaningGroup else { return }
         self.plan = nil
         cleaningGroup = true
         let group = partiallyCleanedGroup ?? result.groups[groupIndex]
         Task {
-            let cleanup = await onCleanGroup(plan)
-            cleaningGroup = false
+            defer { cleaningGroup = false }
+            guard let cleanup = await onCleanGroup(plan, destination) else { return }
             movedSummary.add(cleanup.summary)
             if cleanup.failures.isEmpty {
                 advanceGroup()

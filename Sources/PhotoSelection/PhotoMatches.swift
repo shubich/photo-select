@@ -50,6 +50,10 @@ public struct TrashBatch: Sendable {
     }
 
     public func moveToTrash() -> (moved: Set<URL>, failures: [String]) {
+        move(to: .trash)
+    }
+
+    public func move(to destination: PhotoRemovalDestination) -> (moved: Set<URL>, failures: [String]) {
         do {
             for photo in retained { try photo.verifyUnchanged() }
         } catch {
@@ -60,7 +64,7 @@ public struct TrashBatch: Sendable {
         var failures: [String] = []
         for photo in photos {
             do {
-                try photo.moveToTrash()
+                try destination.move(photo)
                 moved.insert(photo.id)
             } catch {
                 failures.append("\(photo.name): \(error.localizedDescription)")

@@ -3,8 +3,9 @@ import SwiftUI
 
 struct IntegrityReview: View {
     let result: IntegrityResult
+    let destination: PhotoRemovalDestination
     let favoritePaths: Set<String>
-    let onConfirm: (CleanupPlan) -> Void
+    let onConfirm: (CleanupPlan, PhotoRemovalDestination) -> Void
     let onClose: () -> Void
 
     @State private var selection: URL?
@@ -13,7 +14,7 @@ struct IntegrityReview: View {
 
     var body: some View {
         if let plan {
-            CleanupSheet(plan: plan, favoritePaths: favoritePaths, cancelTitle: "Назад",
+            CleanupSheet(plan: plan, destination: destination, favoritePaths: favoritePaths, cancelTitle: "Назад",
                          onConfirm: onConfirm, onCancel: { self.plan = nil })
         } else {
             VStack(alignment: .leading, spacing: 12) {
@@ -36,7 +37,7 @@ struct IntegrityReview: View {
                         .foregroundStyle(.secondary)
                     Spacer()
                 } else {
-                    Text("Просмотрите снимки и отметьте только те, которые хотите отправить в Корзину. Превью может открываться даже у повреждённого файла.")
+                    Text("Просмотрите снимки и отметьте только те, которые хотите переместить. Превью может открываться даже у повреждённого файла.")
                         .fixedSize(horizontal: false, vertical: true)
                     HSplitView {
                         List(selection: $selection) {
@@ -46,7 +47,7 @@ struct IntegrityReview: View {
                                         Image(systemName: "lock").accessibilityLabel("Защищено")
                                     } else if marked.contains(suspect.id) {
                                         Image(systemName: "checkmark.circle.fill")
-                                            .accessibilityLabel("Выбрано для Корзины")
+                                            .accessibilityLabel("Выбрано для перемещения")
                                     }
                                     Text(suspect.photo.name).lineLimit(1).truncationMode(.middle)
                                 }
@@ -86,7 +87,7 @@ struct IntegrityReview: View {
                 Label("Защищено отметкой «Оставить»", systemImage: "lock")
                     .foregroundStyle(.secondary)
             } else {
-                Toggle("Выбрать для Корзины", isOn: Binding(
+                Toggle("Выбрать для перемещения", isOn: Binding(
                     get: { marked.contains(suspect.id) },
                     set: { value in
                         if value { marked.insert(suspect.id) } else { marked.remove(suspect.id) }

@@ -582,6 +582,47 @@ final class PhotoSelectionTests: XCTestCase {
         }
     }
 
+    func testCleanupMovesToFolderWithoutOverwritingAndSkipsChangedFiles() throws {
+        try withFolder { folder in
+            let target = folder.appendingPathComponent("Removed", isDirectory: true)
+            try FileManager.default.createDirectory(at: target, withIntermediateDirectories: false)
+            let source = try makeFile("photo.jpg", in: folder)
+            let existing = target.appendingPathComponent("photo.jpg")
+            let existingData = Data([1, 2])
+            try existingData.write(to: existing)
+            let changed = try makeFile("changed.jpg", in: folder)
+            let batch = TrashBatch(photos: try [Photo(url: source), Photo(url: changed)])
+            let changedData = Data([3, 4, 5])
+            try changedData.write(to: changed)
+
+            let result = batch.move(to: .folder(target))
+
+            XCTAssertEqual(result.moved, [source])
+            XCTAssertEqual(result.failures.count, 1)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: source.path))
+            XCTAssertEqual(try Data(contentsOf: existing), existingData)
+            XCTAssertEqual(try Data(contentsOf: target.appendingPathComponent("photo_2.jpg")), Data([0]))
+            XCTAssertEqual(try Data(contentsOf: changed), changedData)
+        }
+    }
+
+    func testCleanupDoesNotMoveIfDestinationIsMissingOrAliasesSourceFolder() throws {
+        try withFolder { folder in
+            let url = try makeFile("photo.jpg", in: folder)
+            let batch = TrashBatch(photos: try [Photo(url: url)])
+            let alias = folder.appendingPathComponent("alias")
+            try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: folder)
+
+            for target in [folder.appendingPathComponent("missing"), alias] {
+                let result = batch.move(to: .folder(target))
+                XCTAssertTrue(result.moved.isEmpty)
+                XCTAssertEqual(result.failures.count, 1)
+                XCTAssertEqual(try Data(contentsOf: url), Data([0]))
+            }
+            XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent("photo_2.jpg").path))
+        }
+    }
+
     func testResizeUsesDisplayedOrientationAndDoesNotOverwriteOriginalOrExistingCopy() throws {
         try withFolder { folder in
             let date = "2025:01:02 03:04:05"
@@ -724,6 +765,44 @@ final class PhotoSelectionTests: XCTestCase {
             let restored = try XCTUnwrap(CGImageSourceCreateWithURL(url as CFURL, nil))
             let original = CGImageSourceCopyPropertiesAtIndex(restored, 0, nil) as? [CFString: Any]
             XCTAssertEqual(original?[kCGImagePropertyOrientation] as? UInt32, CGImagePropertyOrientation.upMirrored.rawValue)
+        }
+    }
+
+    func testPreviewRotationDoesNotModifyFileAndSurvivesRefreshOfUnchangedPhoto() throws {
+        try withFolder { folder in
+            let url = try makeImage("photo.jpg", in: folder, offset: 0, type: .jpeg)
+            let before = try Data(contentsOf: url)
+            var photo = try XCTUnwrap(PhotoFolder.load(folder).first)
+            photo.rotatePreview(.left)
+            XCTAssertEqual(photo.previewQuarterTurns, 3)
+            XCTAssertNoThrow(try photo.verifyUnchanged())
+            XCTAssertEqual(try Data(contentsOf: url), before)
+
+            _ = try makeImage("added.jpg", in: folder, offset: 1, type: .jpeg)
+            let refreshed = try XCTUnwrap(PhotoFolder.updates(from: PhotoFolder.load(folder), preserving: [photo]))
+            var samePhoto = try XCTUnwrap(refreshed.first { $0.id == photo.id })
+            XCTAssertEqual(samePhoto.previewQuarterTurns, 3)
+            samePhoto.rotatePreview(.right)
+            XCTAssertEqual(samePhoto.previewQuarterTurns, 0)
+        }
+    }
+
+    func testSavingRotationUsesTheDisplayedOrientationAndClearsPreviewRotation() throws {
+        try withFolder { folder in
+            let url = try makeImage("photo.jpg", in: folder, offset: 0, type: .jpeg)
+            let before = try Data(contentsOf: url)
+            var photo = try Photo(url: url)
+            photo.rotatePreview(.right)
+
+            let cancelled = try photo.rotate(.left)
+            XCTAssertEqual(cancelled.previewQuarterTurns, 0)
+            XCTAssertEqual(try Data(contentsOf: url), before)
+
+            let saved = try photo.rotate(.right)
+            XCTAssertEqual(saved.previewQuarterTurns, 0)
+            let source = try XCTUnwrap(CGImageSourceCreateWithURL(url as CFURL, nil))
+            let properties = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
+            XCTAssertEqual(properties[kCGImagePropertyOrientation] as? UInt32, CGImagePropertyOrientation.down.rawValue)
         }
     }
 

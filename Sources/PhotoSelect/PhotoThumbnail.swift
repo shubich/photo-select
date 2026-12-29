@@ -1,3 +1,4 @@
+import CoreImage
 import ImageIO
 import SwiftUI
 
@@ -5,10 +6,16 @@ struct PhotoThumbnail: View {
     let url: URL
     var width: CGFloat = 48
     var height: CGFloat = 36
+    var quarterTurns = 0
 
     @State private var image: CGImage?
     @State private var failed = false
     @Environment(\.displayScale) private var displayScale
+
+    private struct Request: Equatable {
+        let maxPixels: Int
+        let quarterTurns: Int
+    }
 
     var body: some View {
         let maxPixels = Int((max(width, height) * displayScale).rounded(.up))
@@ -29,8 +36,8 @@ struct PhotoThumbnail: View {
         }
         .frame(width: width, height: height)
         .accessibilityHidden(true)
-        .task(id: maxPixels, priority: .utility) {
-            let result = await PhotoThumbnailLoader.shared.load(url, maxPixels: maxPixels)
+        .task(id: Request(maxPixels: maxPixels, quarterTurns: quarterTurns), priority: .utility) {
+            let result = await PhotoThumbnailLoader.shared.load(url, maxPixels: maxPixels, quarterTurns: quarterTurns)
             guard !Task.isCancelled else { return }
             image = result
             failed = result == nil
@@ -41,18 +48,25 @@ struct PhotoThumbnail: View {
 private actor PhotoThumbnailLoader {
     static let shared = PhotoThumbnailLoader()
 
-    func load(_ url: URL, maxPixels: Int) -> CGImage? {
+    func load(_ url: URL, maxPixels: Int, quarterTurns: Int) -> CGImage? {
         guard !Task.isCancelled, let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
-        return decodePhotoThumbnail(from: source, at: CGImageSourceGetPrimaryImageIndex(source), maxPixels: maxPixels)
+        return decodePhotoThumbnail(from: source, at: CGImageSourceGetPrimaryImageIndex(source), maxPixels: maxPixels,
+                                    quarterTurns: quarterTurns)
     }
 }
 
-func decodePhotoThumbnail(from source: CGImageSource, at index: Int, maxPixels: Int) -> CGImage? {
+private let previewRotationContext = CIContext(options: [.cacheIntermediates: false])
+
+func decodePhotoThumbnail(from source: CGImageSource, at index: Int, maxPixels: Int, quarterTurns: Int = 0) -> CGImage? {
     let options: [CFString: Any] = [
         kCGImageSourceCreateThumbnailFromImageAlways: true,
         kCGImageSourceCreateThumbnailWithTransform: true,
         kCGImageSourceThumbnailMaxPixelSize: maxPixels,
         kCGImageSourceShouldCacheImmediately: true,
     ]
-    return CGImageSourceCreateThumbnailAtIndex(source, index, options as CFDictionary)
+    let image = CGImageSourceCreateThumbnailAtIndex(source, index, options as CFDictionary)
+    guard quarterTurns != 0, let image else { return image }
+    let orientation: CGImagePropertyOrientation = quarterTurns == 1 ? .right : quarterTurns == 2 ? .down : .left
+    let rotated = CIImage(cgImage: image).oriented(orientation)
+    return previewRotationContext.createCGImage(rotated, from: rotated.extent)
 }
