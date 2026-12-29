@@ -392,6 +392,70 @@ final class PhotoSelectionTests: XCTestCase {
         }
     }
 
+    func testFolderProgressRestoresUnchangedPhotosAndCursorButIgnoresReplacement() throws {
+        try withFolder { folder in
+            _ = try makeFile("first.jpg", in: folder)
+            let second = try makeFile("second.jpg", in: folder)
+            var photos = try PhotoFolder.load(folder)
+            photos[0].keep = true
+            photos[0].isReviewed = true
+            photos[1].rating = 4
+            let directory = folder.appendingPathComponent("progress", isDirectory: true)
+            try PhotoProgressStore(directory: directory).save(
+                PhotoFolderProgress(photos: photos, selection: photos[1].id, showsPreview: true), for: folder
+            )
+
+            let saved = try XCTUnwrap(PhotoProgressStore(directory: directory).load(for: folder))
+            let restored = saved.restoring(try PhotoFolder.load(folder))
+            XCTAssertEqual(restored.selection, photos[1].id)
+            XCTAssertTrue(restored.showsPreview)
+            XCTAssertEqual(restored.photos.map(\.rating), [nil, 4])
+            XCTAssertEqual(restored.photos.map(\.keep), [true, false])
+            XCTAssertEqual(restored.photos.map(\.isReviewed), [true, false])
+
+            try Data(contentsOf: second).write(to: second, options: .atomic)
+            let reopened = saved.restoring(try PhotoFolder.load(folder))
+            XCTAssertNil(reopened.selection)
+            XCTAssertFalse(reopened.showsPreview)
+            XCTAssertNil(reopened.photos[1].rating)
+            XCTAssertEqual(reopened.photos[0].id, photos[0].id)
+            XCTAssertTrue(reopened.photos[0].keep)
+        }
+    }
+
+    func testFolderProgressIsIndependentAndResetLeavesPhotosUntouched() throws {
+        try withFolder { root in
+            let first = root.appendingPathComponent("first", isDirectory: true)
+            let second = root.appendingPathComponent("second", isDirectory: true)
+            let store = PhotoProgressStore(directory: root.appendingPathComponent("progress", isDirectory: true))
+            for folder in [first, second] {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+                _ = try makeFile("photo.jpg", in: folder)
+            }
+            XCTAssertNil(try store.load(for: first))
+            for (folder, rating) in [(first, 2), (second, 5)] {
+                var photos = try PhotoFolder.load(folder)
+                photos[0].rating = rating
+                try store.save(PhotoFolderProgress(photos: photos, selection: photos[0].id, showsPreview: false),
+                               for: folder)
+            }
+            for (folder, rating) in [(first, 2), (second, 5)] {
+                let progress = try XCTUnwrap(store.load(for: folder))
+                let restored = progress.restoring(try PhotoFolder.load(folder))
+                XCTAssertEqual(restored.photos[0].rating, rating)
+                XCTAssertEqual(restored.selection, restored.photos[0].id)
+                XCTAssertFalse(restored.showsPreview)
+            }
+
+            try store.reset()
+            try store.reset()
+            for folder in [first, second] {
+                XCTAssertNil(try store.load(for: folder))
+                XCTAssertEqual(try PhotoFolder.load(folder).map(\.name), ["photo.jpg"])
+            }
+        }
+    }
+
     func testRenamePreviewUsesOrderedPartsAndSkipsMissingMetadata() throws {
         try withFolder { folder in
             let original = try makeImage("a.JPG", in: folder, offset: 0, type: .jpeg, properties: [

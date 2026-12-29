@@ -18,7 +18,7 @@ public struct Photo: Identifiable, Sendable {
     public var rating: Int?
     public var isReviewed = false
     public private(set) var previewQuarterTurns = 0
-    private let stamp: FileStamp
+    let stamp: FileStamp
     public var byteCount: UInt64? { stamp.size }
     public var fileVersion: some Hashable { stamp }
 
@@ -160,7 +160,7 @@ public struct Photo: Identifiable, Sendable {
         }
     }
 
-    private struct FileStamp: Hashable, Sendable {
+    struct FileStamp: Codable, Hashable, Sendable {
         let device: UInt64?
         let inode: UInt64?
         let size: UInt64?

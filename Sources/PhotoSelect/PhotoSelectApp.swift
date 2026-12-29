@@ -8,17 +8,45 @@ import SwiftUI
 struct PhotoSelectApp: App {
     @NSApplicationDelegateAdaptor(PhotoSelectDelegate.self) private var delegate
     @State private var fileWriteInProgress = false
+    @State private var resetBlocked = false
+    @State private var dataGeneration = UUID()
 
     var body: some Scene {
         Window("Фотоотбор", id: "main") {
-            ContentView(fileWriteInProgress: $fileWriteInProgress)
+            ContentView(fileWriteInProgress: $fileWriteInProgress, resetBlocked: $resetBlocked)
+                .id(dataGeneration)
                 .frame(minWidth: 1130, minHeight: 500)
         }
         .defaultSize(width: 1150, height: 700)
 
         Settings {
-            PhotoSelectSettings(fileWriteInProgress: fileWriteInProgress)
+            PhotoSelectSettings(fileWriteInProgress: fileWriteInProgress,
+                                resetBlocked: resetBlocked || fileWriteInProgress) {
+                try AppData.reset()
+                dataGeneration = UUID()
+            }
         }
+    }
+}
+
+private enum AppData {
+    static let favoritePathsKey = "favoritePhotoPaths"
+    static let overviewZoomKey = "photoOverviewZoom"
+    static let legacyTileWidthKey = "photoOverviewTileWidth"
+
+    static var progress: PhotoProgressStore {
+        let directory = URL.applicationSupportDirectory
+            .appendingPathComponent(Bundle.main.bundleIdentifier ?? "local.photoselect.app", isDirectory: true)
+            .appendingPathComponent("FolderProgress", isDirectory: true)
+        return PhotoProgressStore(directory: directory)
+    }
+
+    static func reset() throws {
+        try progress.reset()
+        let keys = [favoritePathsKey, overviewZoomKey, legacyTileWidthKey, SidebarDisplayMode.storageKey,
+                    CleanupProtectionSettings.enabledKey, CleanupProtectionSettings.thresholdKey,
+                    RemovalSettings.folderPathKey, FileSafetySettings.safeModeKey, FileSafetySettings.savesRotationKey]
+        for key in keys { UserDefaults.standard.removeObject(forKey: key) }
     }
 }
 
@@ -48,6 +76,10 @@ private enum FileSafetySettings {
 
 private struct PhotoSelectSettings: View {
     let fileWriteInProgress: Bool
+    let resetBlocked: Bool
+    let resetData: () throws -> Void
+    @State private var confirmingDataReset = false
+    @State private var resetError: String?
     @AppStorage(FileSafetySettings.safeModeKey) private var safeMode = false
     @AppStorage(FileSafetySettings.savesRotationKey) private var savesRotation = true
     @AppStorage(RemovalSettings.folderPathKey) private var removalFolderPath = ""
@@ -113,9 +145,38 @@ private struct PhotoSelectSettings: View {
                 .disabled(!cleanupProtectionEnabled)
             }
             .disabled(safeMode)
+            Divider()
+            Button("Сбросить данные приложения…", role: .destructive) {
+                confirmingDataReset = true
+            }
+            .disabled(resetBlocked)
+            .alert("Сбросить данные приложения?", isPresented: $confirmingDataReset) {
+                Button("Отмена", role: .cancel) {}
+                Button("Сбросить", role: .destructive) {
+                    guard !resetBlocked else {
+                        resetError = "Дождитесь завершения текущей операции и повторите сброс."
+                        return
+                    }
+                    do {
+                        try resetData()
+                    } catch {
+                        resetError = error.localizedDescription
+                    }
+                }
+            } message: {
+                Text("Настройки, избранное и сохранённый прогресс во всех папках будут сброшены. Фотографии и папки не изменятся.")
+            }
         }
         .padding(20)
         .frame(width: 420)
+        .alert("Не удалось сбросить данные", isPresented: Binding(
+            get: { resetError != nil },
+            set: { if !$0 { resetError = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(resetError ?? "")
+        }
     }
 
     private func chooseRemovalFolder() {
@@ -148,6 +209,7 @@ private final class PhotoSelectDelegate: NSObject, NSApplicationDelegate {
 
 private struct ContentView: View {
     @Binding var fileWriteInProgress: Bool
+    @Binding var resetBlocked: Bool
     @AppStorage(FileSafetySettings.safeModeKey) private var safeMode = false
     @AppStorage(FileSafetySettings.savesRotationKey) private var savesRotation = true
     @AppStorage(RemovalSettings.folderPathKey) private var removalFolderPath = ""
@@ -177,23 +239,24 @@ private struct ContentView: View {
         }
     }
 
-    private static let favoritePathsKey = "favoritePhotoPaths"
     private static let minimumOverviewTileWidth = 80.0
     private static var defaultOverviewZoom: Double {
-        let previousWidth = UserDefaults.standard.object(forKey: "photoOverviewTileWidth") as? Double ?? 144
+        let previousWidth = UserDefaults.standard.object(forKey: AppData.legacyTileWidthKey) as? Double ?? 144
         return min(max((previousWidth - 80) / (320 - 80), 0), 1)
     }
 
     @AppStorage(SidebarDisplayMode.storageKey) private var sidebarDisplayMode: SidebarDisplayMode = .names
-    @AppStorage("photoOverviewZoom") private var photoOverviewZoom = defaultOverviewZoom
+    @AppStorage(AppData.overviewZoomKey) private var photoOverviewZoom = defaultOverviewZoom
     @AppStorage(CleanupProtectionSettings.enabledKey) private var cleanupProtectionEnabled = true
     @AppStorage(CleanupProtectionSettings.thresholdKey) private var cleanupProtectionThreshold =
         SelectionCleanupChallenge.minimumThreshold
     @State private var folder: URL?
     @State private var photos: [Photo] = []
+    @State private var savedProgress: PhotoFolderProgress?
+    @State private var progressSaveFailed = false
     @State private var listSelection = PhotoListSelection()
     @State private var overviewColumnCount = 1
-    @State private var favoritePaths = Set(UserDefaults.standard.stringArray(forKey: favoritePathsKey) ?? [])
+    @State private var favoritePaths = Set(UserDefaults.standard.stringArray(forKey: AppData.favoritePathsKey) ?? [])
     @State private var sidebarSection: SidebarSection = .folder
     @State private var sidebarExpanded = true
     @State private var filter: PhotoFilter = .all
@@ -256,6 +319,10 @@ private struct ContentView: View {
     private var busy: Bool {
         loading || cleaning || rotating || renaming || converting || resizing || exporting || scanActivity != nil
     }
+    private var currentProgress: PhotoFolderProgress? {
+        guard savedProgress != nil else { return nil }
+        return PhotoFolderProgress(photos: photos, selection: selection, showsPreview: isPreviewOpen)
+    }
     private var showsPreview: Bool { isPreviewOpen && selectedIndex != nil }
     private var fullScreenIndex: Int? {
         isFullScreen && showsPreview && !loading && scanActivity == nil ? selectedIndex : nil
@@ -274,6 +341,12 @@ private struct ContentView: View {
         }
         .background(WindowFullScreen(isFullScreen: $isFullScreen, request: fullScreenRequest))
         .task(id: sortMetadataKeys) { await loadSortMetadata() }
+        .onChange(of: currentProgress) { progress in
+            if let progress { saveProgress(progress) }
+        }
+        .onChange(of: busy || refreshInProgress || reviewSheet != nil || confirmingKeepReset) {
+            resetBlocked = $0
+        }
         .background(WindowKeyMonitor(copy: {
             guard !busy, comparison == nil, reviewSheet == nil, notice == nil, !confirmingKeepReset else { return false }
             let targets = selectedPhotos
@@ -1212,7 +1285,7 @@ private struct ContentView: View {
     private func saveFavorites(_ paths: Set<String>) {
         guard paths != favoritePaths else { return }
         favoritePaths = paths
-        UserDefaults.standard.set(paths.sorted(), forKey: Self.favoritePathsKey)
+        UserDefaults.standard.set(paths.sorted(), forKey: AppData.favoritePathsKey)
     }
 
     private func revealInFinder(_ photo: Photo) {
@@ -1319,6 +1392,22 @@ private struct ContentView: View {
         updateSelectedPhotos { $0.rating = rating }
     }
 
+    private func saveProgress(_ progress: PhotoFolderProgress) {
+        guard let folder, progress != savedProgress else { return }
+        do {
+            try AppData.progress.save(progress, for: folder)
+            savedProgress = progress
+            progressSaveFailed = false
+        } catch {
+            Logger(subsystem: "local.photoselect.app", category: "FolderProgress")
+                .error("Could not save folder progress: \(error.localizedDescription, privacy: .private)")
+            if !progressSaveFailed, notice == nil, reviewSheet == nil {
+                notice = Notice(title: "Не удалось сохранить прогресс", message: error.localizedDescription)
+                progressSaveFailed = true
+            }
+        }
+    }
+
     private func openFolder() {
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
@@ -1326,16 +1415,29 @@ private struct ContentView: View {
         panel.allowsMultipleSelection = false
         panel.prompt = "Открыть"
         panel.directoryURL = folder
-        if photos.contains(where: { $0.keep || $0.rating != nil }) {
-            panel.message = "При открытии другой папки текущие отметки и оценки не сохранятся."
-        }
         guard panel.runModal() == .OK, let url = panel.url, url != folder else { return }
         loading = true
         Task {
             defer { loading = false }
             do {
-                let loaded = try await Task.detached(priority: .userInitiated) { try PhotoFolder.load(url) }.value
-                photos = loaded
+                let store = AppData.progress
+                let (loaded, stored) = try await Task.detached(priority: .userInitiated) {
+                    (try PhotoFolder.load(url), Result { try store.load(for: url) })
+                }.value
+                let restored: (photos: [Photo], selection: URL?, showsPreview: Bool)
+                switch stored {
+                case .success(let progress):
+                    restored = progress?.restoring(loaded) ?? (loaded, nil, false)
+                    savedProgress = PhotoFolderProgress(photos: restored.photos, selection: restored.selection,
+                                                        showsPreview: restored.showsPreview)
+                case .failure(let error):
+                    restored = (loaded, nil, false)
+                    savedProgress = nil
+                    notice = Notice(title: "Не удалось загрузить прогресс",
+                                    message: "Изменения в этой папке не будут сохраняться. \(error.localizedDescription)")
+                }
+                progressSaveFailed = false
+                photos = restored.photos
                 folder = url
                 previewDetails = nil
                 previewRevision += 1
@@ -1346,8 +1448,8 @@ private struct ContentView: View {
                 cleanupScope = .folder
                 includeUnreviewed = false
                 retainedUnreviewedSelection = nil
-                listSelection.select(nil)
-                isPreviewOpen = false
+                listSelection.select(restored.selection)
+                isPreviewOpen = restored.showsPreview
             } catch {
                 notice = Notice(title: "Не удалось открыть папку", message: error.localizedDescription)
             }
