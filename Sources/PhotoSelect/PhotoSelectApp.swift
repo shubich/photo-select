@@ -71,6 +71,7 @@ private enum AppData {
         try photoTags.reset()
         let keys = [favoritePathsKey, recentFolderPathsKey, overviewZoomKey, legacyTileWidthKey,
                     sidebarSearchEnabledKey, subfolderBrowsingEnabledKey, SidebarDisplayMode.storageKey,
+                    SidebarRowSize.storageKey,
                     ComparisonSettings.differenceEnabledKey, PhotoViewingBackground.enabledKey,
                     PhotoViewingBackground.styleKey,
                     CleanupProtectionSettings.enabledKey, CleanupProtectionSettings.thresholdKey,
@@ -83,6 +84,28 @@ private enum SidebarDisplayMode: String {
     case names, thumbnails
 
     static let storageKey = "sidebarDisplayMode"
+}
+
+private enum SidebarRowSize: String {
+    case small, medium, large
+
+    static let storageKey = "sidebarRowSize"
+
+    var minimumRowHeight: CGFloat {
+        switch self {
+        case .small: 18
+        case .medium: 24
+        case .large: 32
+        }
+    }
+
+    var thumbnailWidth: CGFloat {
+        switch self {
+        case .small: 36
+        case .medium: 48
+        case .large: 72
+        }
+    }
 }
 
 enum ComparisonSettings {
@@ -117,6 +140,7 @@ private struct PhotoSelectSettings: View {
     @AppStorage(FileSafetySettings.savesRotationKey) private var savesRotation = true
     @AppStorage(RemovalSettings.folderPathKey) private var removalFolderPath = ""
     @AppStorage(SidebarDisplayMode.storageKey) private var sidebarDisplayMode: SidebarDisplayMode = .names
+    @AppStorage(SidebarRowSize.storageKey) private var sidebarRowSize: SidebarRowSize = .medium
     @AppStorage(AppData.sidebarSearchEnabledKey) private var sidebarSearchEnabled = true
     @AppStorage(AppData.subfolderBrowsingEnabledKey) private var subfolderBrowsingEnabled = true
     @AppStorage(ComparisonSettings.differenceEnabledKey) private var differenceEnabled = true
@@ -136,6 +160,12 @@ private struct PhotoSelectSettings: View {
                 }
                 .pickerStyle(.radioGroup)
                 .labelsHidden()
+                Picker("Размер строк и миниатюр", selection: $sidebarRowSize) {
+                    Text("Маленький").tag(SidebarRowSize.small)
+                    Text("Средний").tag(SidebarRowSize.medium)
+                    Text("Крупный").tag(SidebarRowSize.large)
+                }
+                .pickerStyle(.segmented)
                 Toggle("Показывать строку поиска по фото", isOn: $sidebarSearchEnabled)
                 Toggle("Разрешить просмотр подпапок", isOn: $subfolderBrowsingEnabled)
                 Toggle("Разрешить наложение «Разница» в сравнении", isOn: $differenceEnabled)
@@ -297,6 +327,7 @@ private struct ContentView: View {
     }
 
     @AppStorage(SidebarDisplayMode.storageKey) private var sidebarDisplayMode: SidebarDisplayMode = .names
+    @AppStorage(SidebarRowSize.storageKey) private var sidebarRowSize: SidebarRowSize = .medium
     @AppStorage(AppData.sidebarSearchEnabledKey) private var sidebarSearchEnabled = true
     @AppStorage(AppData.subfolderBrowsingEnabledKey) private var subfolderBrowsingEnabled = true
     @AppStorage(AppData.overviewZoomKey) private var photoOverviewZoom = defaultOverviewZoom
@@ -1209,6 +1240,7 @@ private struct ContentView: View {
                 photoContextMenu(targets)
             }
             .listStyle(.sidebar)
+            .environment(\.defaultMinListRowHeight, sidebarRowSize.minimumRowHeight)
             .onAppear {
                 if let selection { proxy.scrollTo(selection) }
             }
@@ -1216,6 +1248,9 @@ private struct ContentView: View {
                 if let id { proxy.scrollTo(id) }
             }
             .onChange(of: sidebarDisplayMode) { _ in
+                if let selection { proxy.scrollTo(selection) }
+            }
+            .onChange(of: sidebarRowSize) { _ in
                 if let selection { proxy.scrollTo(selection) }
             }
             .onChange(of: entries.map(\.id)) { ids in
@@ -1293,7 +1328,9 @@ private struct ContentView: View {
                 .help(photo.isReviewed ? "Просмотрено" : "Не просмотрено")
                 .accessibilityLabel(photo.keep ? "Оставить" : photo.isReviewed ? "Просмотрено" : "Не просмотрено")
             if sidebarDisplayMode == .thumbnails {
-                PhotoThumbnail(url: photo.url, quarterTurns: photo.previewQuarterTurns)
+                let width = sidebarRowSize.thumbnailWidth
+                PhotoThumbnail(url: photo.url, width: width, height: width * 0.75,
+                               quarterTurns: photo.previewQuarterTurns)
                     .id(photo.fileVersion)
             }
             Text(photo.name).lineLimit(1).truncationMode(.middle)
@@ -1305,6 +1342,7 @@ private struct ContentView: View {
             }
         }
         .padding(.leading, CGFloat(depth) * 14)
+        .frame(minHeight: sidebarRowSize.minimumRowHeight)
         .help(includesSubfolders ? "\(photo.name)\n\(photo.url.path)" : photo.name)
         .contentShape(Rectangle())
         .background {
