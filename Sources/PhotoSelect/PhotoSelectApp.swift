@@ -11,9 +11,9 @@ struct PhotoSelectApp: App {
     var body: some Scene {
         Window("Фотоотбор", id: "main") {
             ContentView()
-                .frame(minWidth: 1080, minHeight: 500)
+                .frame(minWidth: 1130, minHeight: 500)
         }
-        .defaultSize(width: 1100, height: 700)
+        .defaultSize(width: 1150, height: 700)
 
         Settings {
             PhotoSelectSettings()
@@ -123,6 +123,8 @@ private struct ContentView: View {
     @State private var sidebarSection: SidebarSection = .folder
     @State private var sidebarExpanded = true
     @State private var filter: PhotoFilter = .all
+    @State private var sort = PhotoSort()
+    @State private var sortMetadata: [PhotoSortMetadata.Key: PhotoSortMetadata] = [:]
     @State private var ratingFilter = 1...5
     @State private var retainedUnreviewedSelection: URL?
     @State private var cleanupScope: CleanupScope = .folder
@@ -149,11 +151,14 @@ private struct ContentView: View {
     private var favoritePhotos: [Photo] { photos.filter { favoritePaths.contains($0.url.path) } }
     private var browsePhotos: [Photo] {
         if sidebarSection == .favorites { return favoritePhotos }
-        guard filter != .all else { return photos }
-        return photos.filter { photo in
+        let entries = filter == .all ? photos : photos.filter { photo in
             filter.includes(photo) ||
                 (filter == .unreviewed && photo.id == selection && photo.id == retainedUnreviewedSelection)
         }
+        return sort == PhotoSort() ? entries : sort.sorted(entries, metadata: sortMetadata)
+    }
+    private var sortMetadataKeys: [PhotoSortMetadata.Key] {
+        sort.field.needsMetadata ? photos.map(PhotoSortMetadata.Key.init) : []
     }
     private var browseSelectionIndex: Int? { browsePhotos.firstIndex { $0.id == selection } }
     private var activeRule: CleanupRule { mode == .unmarked ? .unmarked : .ratedAtMost(threshold) }
@@ -179,6 +184,7 @@ private struct ContentView: View {
             }
         }
         .background(WindowFullScreen(isFullScreen: $isFullScreen, request: fullScreenRequest))
+        .task(id: sortMetadataKeys) { await loadSortMetadata() }
         .background(WindowKeyMonitor { key, isRepeat in
             guard !confirmingKeepReset else { return false }
             if let offset = photoStep(for: key) {
@@ -228,7 +234,7 @@ private struct ContentView: View {
 
     private var workspace: some View {
         HSplitView {
-            sidebar.frame(minWidth: 285, idealWidth: 300, maxWidth: 360)
+            sidebar.frame(minWidth: 335, idealWidth: 340, maxWidth: 360)
             VStack(spacing: 0) {
                 preview.frame(maxWidth: .infinity, maxHeight: .infinity)
                 Divider()
@@ -349,12 +355,13 @@ private struct ContentView: View {
                     .disabled(photos.isEmpty)
                     .help("Действия для всей открытой папки, независимо от фильтра")
                 }
-                .controlSize(.small)
                 .fixedSize(horizontal: true, vertical: false)
                 if folderExpanded && folder != nil {
+                    sortControls
                     filterControls
                 }
             }
+            .controlSize(.regular)
             .padding(12)
             if folderExpanded {
                 filteredPhotoList
@@ -363,6 +370,70 @@ private struct ContentView: View {
             }
         }
         .disabled(busy)
+    }
+
+    private var sortControls: some View {
+        Menu {
+            Button("Сначала самые тяжёлые") {
+                sort = PhotoSort(field: .size, ascending: false)
+            }
+            Divider()
+            Picker("Сортировать по", selection: $sort.field) {
+                ForEach(PhotoSort.Field.allCases, id: \.self) { field in
+                    Text(sortTitle(field)).tag(field)
+                }
+            }
+            .pickerStyle(.inline)
+            Divider()
+            Picker("Порядок", selection: $sort.ascending) {
+                Text("По возрастанию").tag(true)
+                Text("По убыванию").tag(false)
+            }
+            .pickerStyle(.inline)
+        } label: {
+            HStack {
+                Label("Сортировка: \(sortTitle(sort.field))", systemImage: sort.ascending ? "arrow.up" : "arrow.down")
+                Spacer(minLength: 0)
+                if sortMetadataKeys.contains(where: { sortMetadata[$0] == nil }) {
+                    ProgressView().controlSize(.small)
+                        .accessibilityLabel("Чтение метаданных для сортировки")
+                }
+            }
+        }
+        .menuStyle(.borderedButton)
+        .accessibilityValue(sort.ascending ? "По возрастанию" : "По убыванию")
+    }
+
+    private func sortTitle(_ field: PhotoSort.Field) -> String {
+        switch field {
+        case .name: return "Имя"
+        case .captureDate: return "Дата съёмки"
+        case .size: return "Размер файла"
+        case .resolution: return "Разрешение"
+        case .rating: return "Оценка"
+        }
+    }
+
+    @MainActor private func loadSortMetadata() async {
+        let keys = sortMetadataKeys
+        guard !keys.isEmpty else { return }
+        let cached = sortMetadata
+        let worker = Task.detached(priority: .userInitiated) {
+            var metadata: [PhotoSortMetadata.Key: PhotoSortMetadata] = [:]
+            metadata.reserveCapacity(keys.count)
+            for key in keys {
+                guard !Task.isCancelled else { break }
+                metadata[key] = cached[key] ?? PhotoSortMetadata(photo: key.photo)
+            }
+            return metadata
+        }
+        let metadata = await withTaskCancellationHandler {
+            await worker.value
+        } onCancel: {
+            worker.cancel()
+        }
+        guard !Task.isCancelled, sortMetadataKeys == keys else { return }
+        sortMetadata = metadata
     }
 
     private var filterControls: some View {
@@ -397,7 +468,6 @@ private struct ContentView: View {
                         ForEach(ratingFilter.lowerBound...5, id: \.self) { Text("\($0) ★").tag($0) }
                     }
                 }
-                .controlSize(.small)
             }
         }
     }
@@ -526,6 +596,11 @@ private struct ContentView: View {
             }
             .onChange(of: sidebarDisplayMode) { _ in
                 if let selection { proxy.scrollTo(selection) }
+            }
+            .onChange(of: entries.map(\.id)) { ids in
+                if sidebarSection == .folder, let selection, ids.contains(selection) {
+                    proxy.scrollTo(selection)
+                }
             }
         }
     }
@@ -893,6 +968,7 @@ private struct ContentView: View {
                 sidebarSection = .folder
                 sidebarExpanded = true
                 filter = .all
+                sortMetadata = [:]
                 cleanupScope = .folder
                 includeUnreviewed = false
                 retainedUnreviewedSelection = nil
@@ -1264,10 +1340,13 @@ struct CleanupResult: Sendable {
 extension PhotoStorageSummary {
     var sizeDescription: String {
         if count > 0 && unknownSizeCount == count { return "размер неизвестен" }
+        let inMegabytes = bytes >= 1_000_000
+        let value = bytes / (inMegabytes ? 1_000_000 : 1_000)
+        let size = "\(value.formatted(.number.precision(.fractionLength(0...2)))) \(inMegabytes ? "МБ" : "КБ")"
         if unknownSizeCount > 0 {
-            return "\(bytes.formatted()) байт по известным размерам; без размера: \(unknownSizeCount)"
+            return "\(size) по известным размерам; без размера: \(unknownSizeCount)"
         }
-        return "\(bytes.formatted()) байт"
+        return size
     }
 
     var trashDescription: String {

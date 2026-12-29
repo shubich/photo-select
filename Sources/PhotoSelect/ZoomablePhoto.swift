@@ -175,6 +175,17 @@ private final class PhotoZoomScrollView: NSScrollView {
         documentView.setFrameSize(contentView.frame.size)
     }
 
+    override func scrollWheel(with event: NSEvent) {
+        let delta = event.scrollingDeltaY
+        guard !event.hasPreciseScrollingDeltas, delta != 0 else {
+            super.scrollWheel(with: event)
+            return
+        }
+        let step = min(max(delta, -3), 3)
+        let point = contentView.convert(event.locationInWindow, from: nil)
+        setMagnification(magnification * pow(1.12, step), centeredAt: point)
+    }
+
     func zoom(by multiplier: CGFloat) {
         let bounds = contentView.bounds
         setMagnification(magnification * multiplier, centeredAt: NSPoint(x: bounds.midX, y: bounds.midY))

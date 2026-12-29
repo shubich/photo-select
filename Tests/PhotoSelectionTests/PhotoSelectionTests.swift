@@ -82,6 +82,51 @@ final class PhotoSelectionTests: XCTestCase {
         }
     }
 
+    func testPhotoSortUsesNaturalNamesSizesAndRatingsInBothDirections() throws {
+        try withFolder { folder in
+            let first = try makeFile("photo2.jpg", in: folder)
+            let second = folder.appendingPathComponent("photo10.jpg")
+            try Data(repeating: 0, count: 42).write(to: second)
+            var photos = try [first, second].map(Photo.init(url:))
+            photos[0].rating = 5
+            photos[1].rating = 2
+            func order(_ field: PhotoSort.Field, ascending: Bool) -> [URL] {
+                PhotoSort(field: field, ascending: ascending).sorted(photos).map(\.id)
+            }
+            for field in [PhotoSort.Field.name, .size] {
+                XCTAssertEqual(order(field, ascending: true), [first, second])
+                XCTAssertEqual(order(field, ascending: false), [second, first])
+            }
+            XCTAssertEqual(order(.rating, ascending: true), [second, first])
+            XCTAssertEqual(order(.rating, ascending: false), [first, second])
+            photos[0].rating = nil
+            XCTAssertEqual(order(.rating, ascending: false), [second, first])
+        }
+    }
+
+    func testPhotoSortReadsCaptureDatesAndPixelCountsAndKeepsMissingDataLast() throws {
+        try withFolder { folder in
+            let older = try makeImage("wide.jpg", in: folder, offset: 0, type: .jpeg, width: 128, height: 32,
+                                      properties: [kCGImagePropertyExifDictionary: [
+                                        kCGImagePropertyExifDateTimeOriginal: "2025:01:01 00:05:00"
+                                      ]])
+            let newer = try makeImage("tall.jpg", in: folder, offset: 0, type: .jpeg, width: 64, height: 128,
+                                      properties: [kCGImagePropertyExifDictionary: [
+                                        kCGImagePropertyExifDateTimeOriginal: "2025:01:02 00:05:00"
+                                      ]])
+            let missing = try makeFile("missing.jpg", in: folder)
+            let photos = try [missing, newer, older].map(Photo.init(url:))
+            let metadata = Dictionary(uniqueKeysWithValues: photos.map {
+                (PhotoSortMetadata.Key($0), PhotoSortMetadata(photo: $0))
+            })
+            for field in [PhotoSort.Field.captureDate, .resolution] {
+                XCTAssertEqual(PhotoSort(field: field).sorted(photos, metadata: metadata).map(\.id), [older, newer, missing])
+                XCTAssertEqual(PhotoSort(field: field, ascending: false).sorted(photos, metadata: metadata).map(\.id),
+                               [newer, older, missing])
+            }
+        }
+    }
+
     func testFolderLoadsOnlyVisibleTopLevelImageFilesInNaturalOrder() throws {
         try withFolder { folder in
             let second = try makeFile("photo2.jpg", in: folder)
