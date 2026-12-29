@@ -144,6 +144,7 @@ private struct ContentView: View {
     @State private var renaming = false
     @State private var converting = false
     @State private var resizing = false
+    @State private var pendingCompression: (photos: [Photo], preset: PhotoResize.Preset, keepingOriginals: Bool)?
     @State private var exporting = false
     @State private var scanActivity: ScanActivity?
     @State private var refreshInProgress = false
@@ -212,7 +213,7 @@ private struct ContentView: View {
                 return false
             }
         })
-        .sheet(item: $reviewSheet) { sheet in
+        .sheet(item: $reviewSheet, onDismiss: startPendingCompression) { sheet in
             switch sheet {
             case .cleanup(let plan, let challenge):
                 CleanupSheet(plan: plan, favoritePaths: favoritePaths, challenge: challenge, onConfirm: confirm,
@@ -236,10 +237,11 @@ private struct ContentView: View {
                                  onConfirm: { confirmResize(resize, options: $0, keepingOriginal: $1) },
                                  onCancel: { reviewSheet = nil })
             case .compress(let photos):
-                PhotoCompressionSheet(photos: photos, favoritePaths: favoritePaths,
-                                      onConfirm: { preset, targets, keepingOriginals in
-                                          compress(targets, using: preset, keepingOriginals: keepingOriginals)
-                                      }, onCancel: { reviewSheet = nil })
+                PhotoCompressionSheet(photos: photos, onConfirm: { preset, targets, keepingOriginals in
+                    pendingCompression = (targets, preset, keepingOriginals)
+                    resizing = true
+                    reviewSheet = nil
+                }, onCancel: { reviewSheet = nil })
             }
         }
         .alert(item: $notice) { notice in
@@ -595,7 +597,7 @@ private struct ContentView: View {
             Spacer()
             Menu("Для выбранных…") {
                 Button("Экспортировать оригиналы…") { exportSelection() }
-                Button("Сжать копии…") {
+                Button("Сжать фото…") {
                     let photos = selectedPhotos
                     guard photos.contains(where: PhotoResize.supports) else { return }
                     reviewSheet = .compress(photos)
@@ -1260,31 +1262,25 @@ private struct ContentView: View {
         }
     }
 
-    private func compress(_ targets: [Photo], using preset: PhotoResize.Preset, keepingOriginals: Bool) {
-        reviewSheet = nil
-        resizing = true
+    private func startPendingCompression() {
+        guard let request = pendingCompression else { return }
+        pendingCompression = nil
         Task {
             defer { resizing = false }
             let result = await Task.detached(priority: .userInitiated) {
-                PhotoCopies.compress(targets, using: preset, keepingOriginals: keepingOriginals)
+                PhotoCopies.compress(request.photos, using: request.preset)
             }.value
-            photos.removeAll { result.replacements[$0.id] != nil }
             photos.append(contentsOf: result.copies)
             photos.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-            if !result.replacements.isEmpty {
-                remapFavoritesAndSelection(result.replacements)
-                restoreBrowseSelection(at: nil)
-            }
-            var summary = "Создано уменьшенных копий: \(result.copies.count)."
-            if keepingOriginals {
-                summary += " Оригиналы сохранены."
-            } else {
-                summary += " Оригиналов в Корзине: \(result.replacements.count)."
-            }
+            var summary = "Создано уменьшенных копий: \(result.copies.count). Оригиналы сохранены."
             if !result.copies.isEmpty {
                 let before = PhotoStorageSummary(photos: result.sources).sizeDescription
                 let after = PhotoStorageSummary(photos: result.copies).sizeDescription
                 summary += "\nРазмер этих файлов: \(before) → \(after)."
+                if !request.keepingOriginals {
+                    reviewSheet = .cleanup(CleanupPlan(compression: result, summary: summary))
+                    return
+                }
             }
             reportBatch(summary: summary, failures: result.failures, successTitle: "Сжатие завершено",
                         failureTitle: "Не все фото удалось сжать")
@@ -1376,7 +1372,7 @@ private struct ContentView: View {
         let result = await Task.detached(priority: .userInitiated) {
             var moved = Set<URL>()
             var failures: [String] = []
-            for batch in plan.batches {
+            for batch in plan.batches where !batch.photos.isEmpty {
                 let result = batch.moveToTrash()
                 moved.formUnion(result.moved)
                 failures.append(contentsOf: result.failures)
@@ -1385,6 +1381,21 @@ private struct ContentView: View {
             return CleanupResult(moved: moved, failures: failures, summary: summary)
         }.value
         let previousIndex = listSelection.ids.count <= 1 ? browseSelectionIndex : nil
+        if plan.compressionFailures != nil {
+            let replacements = plan.batches.compactMap { batch -> (original: URL, copy: URL)? in
+                guard let original = batch.photos.first, result.moved.contains(original.id),
+                      let copy = batch.retained.first else { return nil }
+                return (original.id, copy.id)
+            }
+            let originalsByCopy = Dictionary(uniqueKeysWithValues: replacements.map { ($0.copy, $0.original) })
+            let originals = Dictionary(uniqueKeysWithValues: photos.filter { result.moved.contains($0.id) }.map { ($0.id, $0) })
+            for index in photos.indices {
+                if let originalID = originalsByCopy[photos[index].id], let original = originals[originalID] {
+                    photos[index].copyReview(from: original)
+                }
+            }
+            remapFavoritesAndSelection(Dictionary(uniqueKeysWithValues: replacements.map { ($0.original, $0.copy) }))
+        }
         photos.removeAll { result.moved.contains($0.id) }
         saveFavorites(favoritePaths.subtracting(result.moved.map(\.path)))
         restoreBrowseSelection(at: previousIndex)
@@ -1420,6 +1431,7 @@ struct CleanupPlan: Sendable {
     private(set) var batches: [TrashBatch]
     let explanation: String
     private(set) var isSinglePhoto = false
+    private(set) var compressionFailures: [String]?
     var photos: [Photo] { batches.flatMap(\.photos) }
 
     func excludingFavorites(_ paths: Set<String>) -> Self {
@@ -1456,6 +1468,12 @@ struct CleanupPlan: Sendable {
         explanation = photos.contains(where: \.keep)
             ? "В Корзину попадут только выбранные фото. Отметка «Оставить» не защищает при явном удалении."
             : "В Корзину попадут только выбранные фото."
+    }
+
+    init(compression: PhotoCopies, summary: String) {
+        batches = compression.replacementBatches
+        compressionFailures = compression.failures
+        explanation = "\(summary)\nПри замене оригиналы из списка попадут в Корзину. Копии сохранятся в любом случае."
     }
 
     init(matchGroup batch: TrashBatch) {
@@ -1522,8 +1540,10 @@ struct CleanupSheet: View {
     }
 
     var body: some View {
+        let isReplacingOriginals = plan.compressionFailures != nil
         VStack(alignment: .leading, spacing: 14) {
-            Text("Переместить фото в Корзину?").font(.title2.bold())
+            Text(isReplacingOriginals ? "Заменить оригиналы уменьшенными копиями?" : "Переместить фото в Корзину?")
+                .font(.title2.bold())
             Text(plan.explanation)
             let protectedPlan = plan.excludingFavorites(favoritePaths)
             let finalPlan = protectFavorites ? protectedPlan : plan
@@ -1539,7 +1559,15 @@ struct CleanupSheet: View {
             }
             Text("К переносу: \(summary.count) · \(summary.sizeDescription)").fontWeight(.semibold)
             let retainedCount = plan.batches.flatMap(\.retained).count
-            if retainedCount > 0 {
+            if let failures = plan.compressionFailures {
+                if !failures.isEmpty {
+                    DisclosureGroup("Не удалось уменьшить: \(failures.count)") {
+                        Text(failures.prefix(5).joined(separator: "\n"))
+                        if failures.count > 5 { Text("Ещё: \(failures.count - 5).") }
+                    }
+                    .foregroundStyle(.secondary)
+                }
+            } else if retainedCount > 0 {
                 Text("В группе останется фото: \(retainedCount + (protectFavorites ? favoriteCount : 0)).")
                     .foregroundStyle(.secondary)
             }
@@ -1571,8 +1599,9 @@ struct CleanupSheet: View {
             }
             HStack {
                 Spacer()
-                Button(cancelTitle, action: onCancel).keyboardShortcut(.cancelAction)
-                Button("В Корзину", role: .destructive, action: confirmAction)
+                Button(isReplacingOriginals ? "Оставить оригиналы" : cancelTitle, action: onCancel)
+                    .keyboardShortcut(.cancelAction)
+                Button(isReplacingOriginals ? "Заменить оригиналы" : "В Корзину", role: .destructive, action: confirmAction)
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
                     .disabled(!canConfirm(photoCount: summary.count, challenge: activeChallenge))

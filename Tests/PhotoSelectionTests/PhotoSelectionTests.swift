@@ -123,29 +123,31 @@ final class PhotoSelectionTests: XCTestCase {
         }
     }
 
-    func testBatchCompressionReplacementReportsOnlyOriginalsSuccessfullyTrashed() throws {
+    func testCompressionCleanupProtectsFavoritesAndRequiresTheirOwnUnchangedCopies() throws {
         try withFolder { folder in
             let first = try Photo(url: makeImage("one.jpg", in: folder, offset: 0, type: .jpeg, width: 256, height: 128))
             let second = try Photo(url: makeImage("two.jpg", in: folder, offset: 8, type: .jpeg, width: 256, height: 128))
             let tiny = try Photo(url: makeImage("tiny.jpg", in: folder, offset: 0, type: .jpeg, width: 1, height: 1))
-            let trash = folder.appendingPathComponent(".trash-test")
-            var attempts: [URL] = []
+            let result = PhotoCopies.compress([first, tiny, second], using: .balanced)
+            XCTAssertEqual(result.replacementBatches.flatMap(\.photos).map(\.id), [first.id, second.id])
+            XCTAssertEqual(result.replacementBatches.map { $0.retained.map(\.name) }, [["one_128x64.jpg"], ["two_128x64.jpg"]])
+            XCTAssertNoThrow(try first.verifyUnchanged())
+            XCTAssertNoThrow(try second.verifyUnchanged())
 
-            let result = PhotoCopies.compress([first, second, tiny], using: .balanced, keepingOriginals: false) { original in
-                attempts.append(original.id)
-                let copy = folder.appendingPathComponent("\(original.url.deletingPathExtension().lastPathComponent)_128x64.jpg")
-                XCTAssertLessThan(try XCTUnwrap(Photo(url: copy).byteCount), try XCTUnwrap(original.byteCount))
-                if original.id == second.id { throw CocoaError(.fileWriteNoPermission) }
-                try FileManager.default.moveItem(at: original.url, to: trash)
-            }
+            let candidates = result.replacementBatches
+                .map { $0.excludingFavorites([first.url.path]) }
+                .filter { !$0.photos.isEmpty }
+            let batch = try XCTUnwrap(candidates.first)
+            XCTAssertEqual(candidates.flatMap(\.photos).map(\.id), [second.id])
+            let copy = try XCTUnwrap(batch.retained.first)
+            try Data([1, 2, 3]).write(to: copy.url, options: .atomic)
 
-            XCTAssertEqual(attempts, [first.id, second.id])
-            XCTAssertEqual(result.replacements, [first.id: try XCTUnwrap(result.copies.first?.id)])
-            XCTAssertEqual(result.copies.count, 2)
-            XCTAssertEqual(result.failures.count, 2)
+            let cleanup = batch.moveToTrash()
+            XCTAssertTrue(cleanup.moved.isEmpty)
+            XCTAssertEqual(cleanup.failures.count, 1)
+            XCTAssertNoThrow(try first.verifyUnchanged())
             XCTAssertNoThrow(try second.verifyUnchanged())
             XCTAssertNoThrow(try tiny.verifyUnchanged())
-            XCTAssertFalse(FileManager.default.fileExists(atPath: first.url.path))
         }
     }
 

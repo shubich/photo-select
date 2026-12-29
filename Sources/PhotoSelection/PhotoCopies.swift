@@ -4,7 +4,6 @@ public struct PhotoCopies: Sendable {
     public private(set) var copies: [Photo] = []
     public private(set) var sources: [Photo] = []
     public private(set) var failures: [String] = []
-    public private(set) var replacements: [URL: URL] = [:]
 
     public static func export(_ photos: [Photo], to folder: URL) throws -> Self {
         let destination = folder.resolvingSymlinksInPath().standardizedFileURL.path
@@ -38,28 +37,18 @@ public struct PhotoCopies: Sendable {
         return result
     }
 
-    public static func compress(_ photos: [Photo], using preset: PhotoResize.Preset, keepingOriginals: Bool = true) -> Self {
-        compress(photos, using: preset, keepingOriginals: keepingOriginals, moveToTrash: { try $0.moveToTrash() })
-    }
-
-    static func compress(_ photos: [Photo], using preset: PhotoResize.Preset, keepingOriginals: Bool,
-                         moveToTrash: (Photo) throws -> Void) -> Self {
+    public static func compress(_ photos: [Photo], using preset: PhotoResize.Preset) -> Self {
         var result = Self()
         for photo in photos {
-            do {
-                let resized = try PhotoResize(photo: photo).apply(.preset(preset), keepingOriginal: keepingOriginals,
-                                                                  moveToTrash: moveToTrash)
-                result.copies.append(resized.copy)
-                result.sources.append(photo)
-                if resized.replacedOriginal { result.replacements[photo.id] = resized.copy.id }
-                if let failure = resized.trashFailure {
-                    result.failures.append("\(photo.name): копия сохранена, оригинал не перенесён в Корзину. \(failure)")
-                }
-            } catch {
-                result.failures.append("\(photo.name): \(error.localizedDescription)")
+            result.addCopy(of: photo) {
+                try PhotoResize(photo: photo).apply(.preset(preset)).copy
             }
         }
         return result
+    }
+
+    public var replacementBatches: [TrashBatch] {
+        zip(sources, copies).map { TrashBatch(photos: [$0], retained: [$1]) }
     }
 
     private mutating func addCopy(of photo: Photo, using makeCopy: () throws -> Photo) {

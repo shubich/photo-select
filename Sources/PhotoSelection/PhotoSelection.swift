@@ -30,7 +30,7 @@ public struct Photo: Identifiable, Sendable {
         copyReview(from: original)
     }
 
-    mutating func copyReview(from original: Photo) {
+    public mutating func copyReview(from original: Photo) {
         keep = original.keep
         rating = original.rating
         isReviewed = original.isReviewed
