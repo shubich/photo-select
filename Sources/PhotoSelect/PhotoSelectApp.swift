@@ -99,6 +99,7 @@ private struct ContentView: View {
         let cancel: () -> Void
     }
     private enum SidebarSection { case favorites, folder }
+    private enum PhotoBrowserMode: String { case list, grid }
     private enum CleanupScope: CaseIterable {
         case folder, currentSection
 
@@ -113,6 +114,8 @@ private struct ContentView: View {
     private static let favoritePathsKey = "favoritePhotoPaths"
 
     @AppStorage(SidebarDisplayMode.storageKey) private var sidebarDisplayMode: SidebarDisplayMode = .names
+    @AppStorage("photoBrowserMode") private var photoBrowserMode: PhotoBrowserMode = .list
+    @AppStorage("photoGridTileWidth") private var photoGridTileWidth = 100.0
     @AppStorage(CleanupProtectionSettings.enabledKey) private var cleanupProtectionEnabled = true
     @AppStorage(CleanupProtectionSettings.thresholdKey) private var cleanupProtectionThreshold =
         SelectionCleanupChallenge.minimumThreshold
@@ -338,19 +341,22 @@ private struct ContentView: View {
 
     private var sidebar: some View {
         let favorites = favoritePhotos
+        let favoritesExpanded = sidebarExpanded && sidebarSection == .favorites
         let folderExpanded = sidebarExpanded && sidebarSection == .folder
+        let controlSpacing: CGFloat = 6
         return VStack(alignment: .leading, spacing: 0) {
             sidebarHeader(.favorites) {
                 Label("Избранное (\(favorites.count))", systemImage: "star.fill")
                     .fontWeight(.semibold)
             }
-            .padding(12)
+            .padding([.horizontal, .top], 12)
+            .padding(.bottom, favoritesExpanded ? controlSpacing : 12)
             .disabled(folder == nil)
-            if sidebarExpanded && sidebarSection == .favorites {
+            if favoritesExpanded {
                 photoList(favorites, emptyMessage: "В этой папке пока нет избранных снимков")
             }
             Divider()
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: controlSpacing) {
                 sidebarHeader(.folder, refreshURL: folder) {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(folder?.lastPathComponent ?? "Фотоотбор")
@@ -386,7 +392,8 @@ private struct ContentView: View {
                     filterControls
                 }
             }
-            .padding(12)
+            .padding([.horizontal, .top], 12)
+            .padding(.bottom, folderExpanded && folder != nil ? controlSpacing : 12)
             if folderExpanded {
                 photoList(browsePhotos, emptyMessage: filter == .all ? nil : "Нет фото по этому фильтру")
             } else if !sidebarExpanded {
@@ -583,6 +590,7 @@ private struct ContentView: View {
         let targets = listSelection.photos(in: entries)
         return VStack(spacing: 0) {
             if folder != nil {
+                photoBrowserControls
                 selectionActions(for: targets)
             }
             if entries.isEmpty, let emptyMessage {
@@ -590,11 +598,23 @@ private struct ContentView: View {
                     .foregroundStyle(.secondary)
                     .padding(12)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            } else if photoBrowserMode == .grid {
+                PhotoGrid(photos: entries, selection: listSelection, tileWidth: photoGridTileWidth) { id, modifiers in
+                    guard photoBrowserMode == .grid, sidebarSection == section, sidebarExpanded, !busy,
+                          reviewSheet == nil, notice == nil else { return }
+                    let visible = browsePhotos.map(\.id)
+                    guard visible == ids else { return }
+                    listSelection.selectTile(id, in: visible, extendingRange: modifiers.contains(.shift),
+                                             toggling: modifiers.contains(.command))
+                } actions: { photo in
+                    photoContextMenu(photo)
+                }
             } else {
                 photoRows(entries, selection: Binding(
                     get: { listSelection.ids.intersection(ids) },
                     set: { updated in
-                        guard sidebarSection == section, sidebarExpanded, !busy, reviewSheet == nil else { return }
+                        guard photoBrowserMode == .list, sidebarSection == section, sidebarExpanded, !busy,
+                              reviewSheet == nil else { return }
                         let visible = browsePhotos.map(\.id)
                         guard visible == ids else { return }
                         listSelection.replace(with: updated, in: visible)
@@ -602,6 +622,25 @@ private struct ContentView: View {
                 ))
             }
         }
+    }
+
+    private var photoBrowserControls: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Picker("Вид фотографий", selection: $photoBrowserMode) {
+                Text("Список").tag(PhotoBrowserMode.list)
+                Text("Сетка").tag(PhotoBrowserMode.grid)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            if photoBrowserMode == .grid {
+                Slider(value: $photoGridTileWidth, in: 72...146, step: 2) {
+                    Text("Размер плиток")
+                        .padding(.trailing, 8)
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.bottom, 4)
     }
 
     private func selectionActions(for targets: [Photo]) -> some View {
@@ -631,7 +670,8 @@ private struct ContentView: View {
     }
 
     private func photoRows(_ entries: [Photo], selection highlightedRows: Binding<Set<URL>>) -> some View {
-        ScrollViewReader { proxy in
+        let selectedIDs = highlightedRows.wrappedValue
+        return ScrollViewReader { proxy in
             List(selection: highlightedRows) {
                 ForEach(entries) { photo in
                     HStack {
@@ -651,7 +691,17 @@ private struct ContentView: View {
                         }
                     }
                     .contentShape(Rectangle())
+                    .background {
+                        NeutralPhotoListHighlight()
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
                     .contextMenu { photoContextMenu(photo) }
+                    .listRowBackground(
+                        RoundedRectangle(cornerRadius: 5)
+                            .fill(selectedIDs.contains(photo.id) ? Color.primary.opacity(0.16) : .clear)
+                            .padding(.horizontal, 6)
+                    )
                     .tag(photo.id)
                     .id(photo.id)
                 }

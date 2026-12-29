@@ -3,6 +3,7 @@ import Foundation
 public struct PhotoListSelection {
     public private(set) var ids: Set<URL> = []
     public private(set) var preview: URL?
+    private var gridRangeAnchor: URL?
 
     public init() {}
 
@@ -13,11 +14,30 @@ public struct PhotoListSelection {
     public mutating func select(_ id: URL?) {
         ids = id.map { [$0] } ?? []
         preview = id
+        gridRangeAnchor = nil
+    }
+
+    public mutating func selectTile(_ id: URL, in visible: [URL], extendingRange: Bool, toggling: Bool) {
+        guard let target = visible.firstIndex(of: id) else { return }
+        let anchor = gridRangeAnchor ?? preview
+        if extendingRange, let anchor, let start = visible.firstIndex(of: anchor) {
+            let range = visible[min(start, target)...max(start, target)]
+            ids = toggling ? ids.intersection(visible).union(range) : Set(range)
+            preview = id
+            gridRangeAnchor = anchor
+        } else if toggling {
+            var next = ids
+            if next.remove(id) == nil { next.insert(id) }
+            replace(with: next, in: visible)
+        } else {
+            select(id)
+        }
     }
 
     public mutating func replace(with selection: Set<URL>, in visible: [URL]) {
         let next = selection.intersection(visible)
         guard next != ids else { return }
+        gridRangeAnchor = nil
         let added = next.subtracting(ids)
         let origin = preview.flatMap { visible.firstIndex(of: $0) }
         if let origin, added.count > 1 {
@@ -34,6 +54,7 @@ public struct PhotoListSelection {
 
     public mutating func reconcile(in visible: [URL], fallback index: Int? = nil) {
         ids.formIntersection(visible)
+        if let gridRangeAnchor, !ids.contains(gridRangeAnchor) { self.gridRangeAnchor = nil }
         if let preview, ids.contains(preview) { return }
         preview = visible.first(where: ids.contains)
         if preview == nil, let index, !visible.isEmpty {
@@ -44,5 +65,6 @@ public struct PhotoListSelection {
     public mutating func remap(_ replacements: [URL: URL]) {
         ids = Set(ids.map { replacements[$0] ?? $0 })
         preview = preview.map { replacements[$0] ?? $0 }
+        gridRangeAnchor = gridRangeAnchor.map { replacements[$0] ?? $0 }
     }
 }

@@ -94,6 +94,33 @@ final class PhotoSelectionTests: XCTestCase {
         XCTAssertNotNil(SelectionCleanupChallenge(photoCount: 6, enabled: true, threshold: 5))
     }
 
+    func testPhotoGridRangeKeepsItsAnchorAndCommandClickTogglesOnlyTheTarget() throws {
+        try withFolder { folder in
+            let ids = try (1...5).map { try makeFile("photo\($0).jpg", in: folder) }
+            let visible = [ids[2], ids[4], ids[0], ids[3]]
+            var selection = PhotoListSelection()
+            selection.select(visible[0])
+            selection.selectTile(visible[3], in: visible, extendingRange: true, toggling: false)
+            XCTAssertEqual(selection.ids, Set(visible))
+            XCTAssertEqual(selection.preview, visible[3])
+
+            selection.selectTile(visible[1], in: visible, extendingRange: true, toggling: false)
+            XCTAssertEqual(selection.ids, Set(visible.prefix(2)))
+            XCTAssertEqual(selection.preview, visible[1])
+            selection.selectTile(visible[3], in: visible, extendingRange: false, toggling: true)
+            XCTAssertEqual(selection.ids, [visible[0], visible[1], visible[3]])
+            XCTAssertEqual(selection.preview, visible[3])
+            selection.selectTile(visible[3], in: visible, extendingRange: false, toggling: true)
+            XCTAssertEqual(selection.ids, Set(visible.prefix(2)))
+            XCTAssertEqual(selection.preview, visible[0])
+
+            selection.selectTile(ids[1], in: visible, extendingRange: false, toggling: false)
+            XCTAssertEqual(selection.ids, Set(visible.prefix(2)))
+            selection.selectTile(visible[2], in: visible, extendingRange: false, toggling: false)
+            XCTAssertEqual(selection.ids, [visible[2]])
+        }
+    }
+
     func testListSelectionPreviewsAddedRowsAndDoesNotRestoreHiddenRows() throws {
         try withFolder { folder in
             let ids = try (1...5).map { try makeFile("photo\($0).jpg", in: folder) }
