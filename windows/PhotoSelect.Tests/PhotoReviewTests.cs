@@ -126,6 +126,32 @@ public sealed class PhotoReviewTests : IDisposable
         Assert.Empty(output.GetFiles());
     }
 
+    [Fact]
+    public async Task DuplicateSearchMatchesContentsAndPrefersKeptPhotos()
+    {
+        var folder = fixture.CreateSubdirectory("photos");
+        Write(folder, "a.jpg");
+        Write(folder, "b.png");
+        Write(folder, "c.jpg");
+        Write(folder, "d.jpg");
+        File.WriteAllText(Path.Combine(folder.FullName, "d.jpg"), "unequal");
+        var files = PhotoFolder.Read(folder.FullName);
+        File.WriteAllText(Path.Combine(folder.FullName, "c.jpg"), "now changed");
+
+        var result = await ExactDuplicates.FindAsync(files.Select(photo =>
+            (photo, new PhotoMark(photo.Name == "b.png", photo.Name == "a.jpg" ? 5 : 0))));
+
+        Assert.Equal(new[] { "b.png", "a.jpg" }, Assert.Single(result.Groups).Select(photo => photo.Name));
+        Assert.StartsWith("c.jpg:", Assert.Single(result.Errors));
+    }
+
+    [Fact]
+    public async Task DuplicateSearchHonorsCancellation()
+    {
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => ExactDuplicates.FindAsync([], new CancellationToken(canceled: true)));
+    }
+
     public void Dispose() => fixture.Delete(recursive: true);
 
     private static void Write(DirectoryInfo folder, string name) =>

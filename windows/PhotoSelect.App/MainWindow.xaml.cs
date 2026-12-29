@@ -21,6 +21,7 @@ public partial class MainWindow : Window
     private FolderReview? review;
     private string? folder;
     private CancellationTokenSource? previewLoad;
+    private CancellationTokenSource? duplicateSearch;
     private PhotoRow[] allRows = [];
     private PhotoRow[] rows = [];
     private PhotoRow[][] gridRows = [];
@@ -65,6 +66,7 @@ public partial class MainWindow : Window
     {
         OpenFolderButton.IsEnabled = Browser.IsEnabled = !busy;
         Filters.IsEnabled = CleanupButton.IsEnabled = ExportMenu.IsEnabled = !busy && allRows.Length > 0;
+        FindButton.IsEnabled = !busy && allRows.Length >= 2;
     }
 
     private void ShowRows(PhotoRow[] photos, string? selectPath = null)
@@ -295,12 +297,56 @@ public partial class MainWindow : Window
         }
     }
 
-    private void ShowFileErrors(List<string> errors, string title)
+    private void ShowFileErrors(IReadOnlyList<string> errors, string title)
     {
         var details = string.Join("\n", errors.Take(10));
         if (errors.Count > 10)
             details += $"\n… ещё ошибок: {errors.Count - 10}";
         MessageBox.Show(this, details, title, MessageBoxButton.OK, MessageBoxImage.Warning);
+    }
+
+    private async void FindDuplicates(object sender, RoutedEventArgs e)
+    {
+        if (duplicateSearch is not null)
+        {
+            duplicateSearch.Cancel();
+            FindButton.IsEnabled = false;
+            return;
+        }
+
+        using var request = new CancellationTokenSource();
+        duplicateSearch = request;
+        SetBusy(true);
+        FindButton.Content = "Отменить поиск";
+        FindButton.IsEnabled = true;
+        Status.Text = "Ищем точные дубликаты…";
+        try
+        {
+            var photos = allRows.Select(row => (row.File, row.Mark)).ToArray();
+            var result = await Task.Run(() => ExactDuplicates.FindAsync(photos, request.Token), request.Token);
+            request.Token.ThrowIfCancellationRequested();
+            FindButton.IsEnabled = false;
+            Status.Text = result.Groups.Length == 0
+                ? "Точных дубликатов не найдено."
+                : $"Групп точных дубликатов: {result.Groups.Length}";
+            if (result.Errors.Length > 0)
+            {
+                Status.Text += $" · Пропущено: {result.Errors.Length}";
+                ShowFileErrors(result.Errors, "Некоторые файлы не удалось проверить");
+            }
+            if (result.Groups.Length > 0)
+                new DuplicatesWindow(result.Groups) { Owner = this }.ShowDialog();
+        }
+        catch (OperationCanceledException) when (request.IsCancellationRequested)
+        {
+            Status.Text = "Поиск отменён.";
+        }
+        finally
+        {
+            duplicateSearch = null;
+            FindButton.Content = "Дубликаты…";
+            SetBusy(false);
+        }
     }
 
     private void SetPreview(bool visible, bool focusList = true)
@@ -364,6 +410,7 @@ public partial class MainWindow : Window
     protected override void OnClosed(EventArgs e)
     {
         previewLoad?.Cancel();
+        duplicateSearch?.Cancel();
         base.OnClosed(e);
     }
 

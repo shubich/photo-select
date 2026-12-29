@@ -21,6 +21,7 @@
                     <MenuItem Header="Всю папку…" Click="Export" />
                 </MenuItem>
             </Menu>
+            <Button x:Name="FindButton" DockPanel.Dock="Right" Click="FindDuplicates" IsEnabled="False">Дубликаты…</Button>
             <TextBlock x:Name="FolderPath" Text="Выберите папку с фотографиями"
                        VerticalAlignment="Center" Margin="6,0,0,0" TextTrimming="CharacterEllipsis"
                        ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />

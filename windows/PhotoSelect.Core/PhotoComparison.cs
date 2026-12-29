@@ -6,16 +6,18 @@ public sealed class PhotoComparison
     private int reference;
     private int candidate;
 
-    public PhotoComparison(IReadOnlyList<PhotoFile> photos, int reference)
+    public PhotoComparison(IReadOnlyList<PhotoFile> photos, int reference, int? candidate = null)
     {
         if (photos.Count < 2)
             throw new ArgumentException("Для сравнения нужны два снимка.", nameof(photos));
         if (reference < 0 || reference >= photos.Count)
             throw new ArgumentOutOfRangeException(nameof(reference));
+        if (candidate is int right && (right < 0 || right >= photos.Count || right == reference))
+            throw new ArgumentOutOfRangeException(nameof(candidate));
 
         this.photos = photos;
         this.reference = reference;
-        candidate = reference == photos.Count - 1 ? reference - 1 : reference + 1;
+        this.candidate = candidate ?? (reference == photos.Count - 1 ? reference - 1 : reference + 1);
     }
 
     public PhotoFile Reference => photos[reference];
