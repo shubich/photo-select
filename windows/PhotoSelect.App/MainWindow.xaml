@@ -74,6 +74,13 @@
                     <Button x:Name="CompareButton" DockPanel.Dock="Left" Click="Compare" IsEnabled="False">
                         Сравнить…
                     </Button>
+                    <Menu x:Name="SlideshowMenu" DockPanel.Dock="Left" VerticalAlignment="Center"
+                          Margin="0,0,6,0" IsEnabled="False">
+                        <MenuItem Header="Слайд-шоу">
+                            <MenuItem x:Name="SlideshowCurrent" Header="Текущая подборка…" Tag="current" Click="Slideshow" />
+                            <MenuItem Header="Вся папка…" Click="Slideshow" />
+                        </MenuItem>
+                    </Menu>
                     <TextBlock x:Name="PhotoTitle" VerticalAlignment="Center" FontWeight="SemiBold"
                                TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
                 </DockPanel>

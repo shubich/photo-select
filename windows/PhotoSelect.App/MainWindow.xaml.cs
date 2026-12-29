@@ -95,6 +95,7 @@ public partial class MainWindow : Window
     private void ShowRows(PhotoRow[] photos, string? selectPath = null)
     {
         allRows = photos;
+        SlideshowMenu.IsEnabled = allRows.Length > 0;
         ApplyFilters(selectPath);
     }
 
@@ -139,6 +140,7 @@ public partial class MainWindow : Window
         ReviewControls.IsEnabled = ToggleViewButton.IsEnabled = row is not null;
         CompareButton.IsEnabled = row is not null && rows.Length >= 2;
         ExportCurrent.IsEnabled = row is not null;
+        SlideshowCurrent.IsEnabled = row is not null;
         PhotoTitle.Text = row?.File.Name ?? "";
         if (row is not null)
         {
@@ -202,6 +204,14 @@ public partial class MainWindow : Window
             return;
         var photos = new PhotoComparison(rows.Select(row => row.File).ToArray(), Photos.SelectedIndex);
         new ComparisonWindow(photos) { Owner = this }.ShowDialog();
+    }
+
+    private void Slideshow(object sender, RoutedEventArgs e)
+    {
+        var current = sender is MenuItem { Tag: "current" };
+        var frames = (current ? rows : allRows).Select(row => row.File).ToArray();
+        if (frames.Length > 0)
+            new SlideshowWindow(frames, current ? Math.Max(0, Photos.SelectedIndex) : 0) { Owner = this }.ShowDialog();
     }
 
     private async void Cleanup(object sender, RoutedEventArgs e)
