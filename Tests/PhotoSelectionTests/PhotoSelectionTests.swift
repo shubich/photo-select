@@ -453,6 +453,28 @@ final class PhotoSelectionTests: XCTestCase {
         }
     }
 
+    func testRecentFoldersKeepTenUniqueEntriesInLastOpenedOrder() {
+        let paths = (1...11).map { "/Photos/Trip \($0)" }
+        var history = PhotoRecentFolders()
+        for path in paths { history.record(path) }
+        XCTAssertEqual(history.paths, Array(paths.dropFirst().reversed()))
+
+        var reopened = PhotoRecentFolders(paths: history.paths)
+        reopened.record(paths[1])
+        XCTAssertEqual(reopened.paths, [paths[1]] + paths.dropFirst(2).reversed())
+    }
+
+    func testRemovingRecentFolderPreservesOrderAndDoesNotAffectTheFolder() throws {
+        try withFolder { folder in
+            let photo = try makeFile("photo.jpg", in: folder)
+            let previous = ["/Photos/Newest", folder.path, "/Photos/Oldest"]
+            var history = PhotoRecentFolders(paths: previous)
+            history.remove(folder.path)
+            XCTAssertEqual(history.paths, [previous[0], previous[2]])
+            XCTAssertTrue(FileManager.default.fileExists(atPath: photo.path))
+        }
+    }
+
     func testFolderProgressWithoutEventGroupingStillDecodes() throws {
         let legacy = Data(#"{"entries":{}}"#.utf8)
         let progress = try JSONDecoder().decode(PhotoFolderProgress.self, from: legacy)

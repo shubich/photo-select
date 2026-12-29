@@ -31,6 +31,7 @@ struct PhotoSelectApp: App {
 
 private enum AppData {
     static let favoritePathsKey = "favoritePhotoPaths"
+    static let recentFolderPathsKey = "recentPhotoFolderPaths"
     static let overviewZoomKey = "photoOverviewZoom"
     static let legacyTileWidthKey = "photoOverviewTileWidth"
 
@@ -48,7 +49,7 @@ private enum AppData {
     static func reset() throws {
         try progress.reset()
         try journal.reset()
-        let keys = [favoritePathsKey, overviewZoomKey, legacyTileWidthKey, SidebarDisplayMode.storageKey,
+        let keys = [favoritePathsKey, recentFolderPathsKey, overviewZoomKey, legacyTileWidthKey, SidebarDisplayMode.storageKey,
                     CleanupProtectionSettings.enabledKey, CleanupProtectionSettings.thresholdKey,
                     RemovalSettings.folderPathKey, FileSafetySettings.safeModeKey, FileSafetySettings.savesRotationKey]
         for key in keys { UserDefaults.standard.removeObject(forKey: key) }
@@ -169,7 +170,7 @@ private struct PhotoSelectSettings: View {
                     }
                 }
             } message: {
-                Text("Настройки, избранное, прогресс во всех папках и журнал файловых операций будут сброшены. Фотографии и папки не изменятся.")
+                Text("Настройки, избранное, недавние папки, прогресс во всех папках и журнал файловых операций будут сброшены. Фотографии и папки не изменятся.")
             }
         }
         .padding(20)
@@ -262,6 +263,12 @@ private struct ContentView: View {
     @State private var listSelection = PhotoListSelection()
     @State private var overviewColumnCount = 1
     @State private var favoritePaths = Set(UserDefaults.standard.stringArray(forKey: AppData.favoritePathsKey) ?? [])
+    @State private var recentFolders = PhotoRecentFolders(
+        paths: UserDefaults.standard.stringArray(forKey: AppData.recentFolderPathsKey) ?? []
+    )
+    @State private var showsAllRecentFolders = false
+    @State private var hoveredRecentFolder: String?
+    @FocusState private var focusedRecentRemoval: String?
     @State private var sidebarSection: SidebarSection = .folder
     @State private var sidebarExpanded = true
     @State private var filter: PhotoFilter = .all
@@ -338,6 +345,9 @@ private struct ContentView: View {
     private var keptCount: Int { photos.filter(\.keep).count }
     private var busy: Bool {
         loading || cleaning || rotating || renaming || restoringFiles || converting || resizing || exporting || scanActivity != nil
+    }
+    private var canCloseFolder: Bool {
+        folder != nil && !busy && !refreshInProgress && reviewSheet == nil && notice == nil && !confirmingKeepReset
     }
     private var currentProgress: PhotoFolderProgress? {
         guard savedProgress != nil else { return nil }
@@ -621,6 +631,10 @@ private struct ContentView: View {
                         compressionAction(for: photos, scope: .folder)
                         Divider()
                         Button("Журнал файловых операций…", action: showJournal)
+                        Divider()
+                        Button("Закрыть папку", action: closeFolder)
+                            .keyboardShortcut("w", modifiers: [.command, .shift])
+                            .disabled(!canCloseFolder)
                     }
                     .help("Действия для всей папки и журнал последней файловой операции")
                 }
@@ -1192,11 +1206,99 @@ private struct ContentView: View {
         }
     }
 
+    @ViewBuilder private var recentFolderOverview: some View {
+        let paths = recentFolders.paths
+        let defaultCount = 5
+        if paths.isEmpty {
+            Text("Откройте папку с фотографиями")
+                .foregroundStyle(.secondary)
+        } else {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Недавние папки").font(.title2.weight(.semibold))
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(paths.prefix(showsAllRecentFolders ? paths.count : defaultCount), id: \.self) { path in
+                            recentFolderRow(path)
+                        }
+                    }
+                    if paths.count > defaultCount {
+                        Button(showsAllRecentFolders ? "Показать меньше" : "Показать ещё") {
+                            showsAllRecentFolders.toggle()
+                        }
+                    }
+                }
+                .frame(maxWidth: 480, alignment: .leading)
+                .padding(32)
+                .frame(maxWidth: .infinity)
+            }
+        }
+    }
+
+    private func recentFolderRow(_ path: String) -> some View {
+        let url = URL(fileURLWithPath: path, isDirectory: true)
+        let showsRemove = hoveredRecentFolder == path || focusedRecentRemoval == path
+        return HStack(spacing: 8) {
+            Button {
+                openFolder(url)
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "folder").foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(url.lastPathComponent).fontWeight(.medium)
+                        Text((path as NSString).abbreviatingWithTildeInPath)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.vertical, 7)
+                .contentShape(Rectangle())
+            }
+            .help(path)
+            .accessibilityAction(named: Text("Убрать из недавних")) { removeRecentFolder(path) }
+            Button {
+                removeRecentFolder(path)
+            } label: {
+                Image(systemName: "xmark")
+                    .foregroundStyle(.secondary)
+                    .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Убрать из недавних: \(url.lastPathComponent)")
+            .help("Убрать из недавних")
+            .focused($focusedRecentRemoval, equals: path)
+            .opacity(showsRemove ? 1 : 0)
+            .allowsHitTesting(showsRemove)
+        }
+        .buttonStyle(.plain)
+        .contentShape(Rectangle())
+        .onHover { hovering in
+            if hovering {
+                hoveredRecentFolder = path
+            } else if hoveredRecentFolder == path {
+                hoveredRecentFolder = nil
+            }
+        }
+    }
+
+    private func removeRecentFolder(_ path: String) {
+        recentFolders.remove(path)
+        if hoveredRecentFolder == path { hoveredRecentFolder = nil }
+        saveRecentFolders()
+    }
+
+    private func saveRecentFolders() {
+        UserDefaults.standard.set(recentFolders.paths, forKey: AppData.recentFolderPathsKey)
+    }
+
     @ViewBuilder private func photoOverview(isVisible: Bool) -> some View {
         let entries = browsePhotos
-        if photos.isEmpty {
-            Text(folder == nil ? "Откройте папку с фотографиями" : "В папке нет фотографий")
-                .foregroundStyle(.secondary)
+        if folder == nil {
+            recentFolderOverview
+        } else if photos.isEmpty {
+            Text("В папке нет фотографий").foregroundStyle(.secondary)
         } else if sidebarSection == .favorites && entries.isEmpty {
             Text("В этой папке пока нет избранных снимков").foregroundStyle(.secondary)
         } else if entries.isEmpty {
@@ -1550,7 +1652,7 @@ private struct ContentView: View {
         updateSelectedPhotos { $0.rating = rating }
     }
 
-    private func saveProgress(_ progress: PhotoFolderProgress) {
+    private func saveProgress(_ progress: PhotoFolderProgress, showRepeatedError: Bool = false) {
         guard let folder, progress != savedProgress else { return }
         do {
             try AppData.progress.save(progress, for: folder)
@@ -1559,11 +1661,43 @@ private struct ContentView: View {
         } catch {
             Logger(subsystem: "local.photoselect.app", category: "FolderProgress")
                 .error("Could not save folder progress: \(error.localizedDescription, privacy: .private)")
-            if !progressSaveFailed, notice == nil, reviewSheet == nil {
+            if showRepeatedError || (!progressSaveFailed && notice == nil && reviewSheet == nil) {
                 notice = Notice(title: "Не удалось сохранить прогресс", message: error.localizedDescription)
                 progressSaveFailed = true
             }
         }
+    }
+
+    private func closeFolder() {
+        guard canCloseFolder else { return }
+        if let progress = currentProgress {
+            saveProgress(progress, showRepeatedError: true)
+            guard progress == savedProgress else { return }
+        }
+        if isFullScreen { toggleFullScreen() }
+        savedProgress = nil
+        photos = []
+        folder = nil
+        showsAllRecentFolders = false
+        hoveredRecentFolder = nil
+        eventGrouping = PhotoEventGrouping()
+        restoreFolderView(selection: nil, showsPreview: false)
+    }
+
+    private func restoreFolderView(selection: URL?, showsPreview: Bool) {
+        progressSaveFailed = false
+        collapsedEventStacks.removeAll()
+        previewDetails = nil
+        previewRevision += 1
+        sidebarSection = .folder
+        sidebarExpanded = true
+        filter = .all
+        sortMetadata = [:]
+        cleanupScope = .folder
+        includeUnreviewed = false
+        retainedUnreviewedSelection = nil
+        listSelection.select(selection)
+        isPreviewOpen = showsPreview
     }
 
     private func openFolder() {
@@ -1573,14 +1707,20 @@ private struct ContentView: View {
         panel.allowsMultipleSelection = false
         panel.prompt = "Открыть"
         panel.directoryURL = folder
-        guard panel.runModal() == .OK, let url = panel.url, url != folder else { return }
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        openFolder(url)
+    }
+
+    private func openFolder(_ url: URL) {
+        guard !busy, url != folder else { return }
         loading = true
         Task {
             defer { loading = false }
             do {
                 let store = AppData.progress
-                let (loaded, stored) = try await Task.detached(priority: .userInitiated) {
-                    (try PhotoFolder.load(url), Result { try store.load(for: url) })
+                let (loaded, stored, historyPath) = try await Task.detached(priority: .userInitiated) {
+                    (try PhotoFolder.load(url), Result { try store.load(for: url) },
+                     url.resolvingSymlinksInPath().standardizedFileURL.path)
                 }.value
                 let restored: (photos: [Photo], selection: URL?, showsPreview: Bool)
                 switch stored {
@@ -1596,21 +1736,11 @@ private struct ContentView: View {
                     notice = Notice(title: "Не удалось загрузить прогресс",
                                     message: "Изменения в этой папке не будут сохраняться. \(error.localizedDescription)")
                 }
-                progressSaveFailed = false
                 photos = restored.photos
                 folder = url
-                collapsedEventStacks.removeAll()
-                previewDetails = nil
-                previewRevision += 1
-                sidebarSection = .folder
-                sidebarExpanded = true
-                filter = .all
-                sortMetadata = [:]
-                cleanupScope = .folder
-                includeUnreviewed = false
-                retainedUnreviewedSelection = nil
-                listSelection.select(restored.selection)
-                isPreviewOpen = restored.showsPreview
+                recentFolders.record(historyPath)
+                saveRecentFolders()
+                restoreFolderView(selection: restored.selection, showsPreview: restored.showsPreview)
             } catch {
                 notice = Notice(title: "Не удалось открыть папку", message: error.localizedDescription)
             }
