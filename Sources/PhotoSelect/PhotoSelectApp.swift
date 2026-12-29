@@ -441,7 +441,7 @@ private struct ContentView: View {
     @State private var converting = false
     @State private var resizing = false
     @State private var removingMetadata = false
-    @State private var pendingResize: PendingResize?
+    @State private var pendingCompression: PendingCompression?
     @State private var exporting = false
     @State private var scanActivity: ScanActivity?
     @State private var refreshInProgress = false
@@ -700,7 +700,7 @@ private struct ContentView: View {
         })
         .sheet(item: $reviewSheet, onDismiss: {
             reviewShortcutMode = nil
-            startPendingResize()
+            startPendingCompression()
         }) { sheet in
             switch sheet {
             case .cleanup(let plan, let challenge):
@@ -752,20 +752,15 @@ private struct ContentView: View {
                 HEICConversionSheet(conversion: conversion, favoritePaths: favoritePaths,
                                     onConfirm: confirmConversion,
                                     onCancel: { reviewSheet = nil })
-            case .resize(let resize):
-                PhotoResizeSheet(resize: resize,
-                                 onConfirm: { queueResize(.single(resize, $0, keepingOriginal: $1)) },
-                                 onCancel: { reviewSheet = nil })
             case .compress(let photos, let scope):
                 PhotoCompressionSheet(photos: photos, scope: scope, onConfirm: { preset, targets, keepingOriginals in
-                    queueResize(.batch(targets, preset, keepingOriginals: keepingOriginals))
+                    queueCompression(PendingCompression(targets: targets, preset: preset, keepingOriginals: keepingOriginals))
                 }, onCancel: { reviewSheet = nil })
-            case .resizeComparison(let result, let summary, let keepingOriginals, let singleResize):
-                PhotoResizeComparison(title: singleResize ? "До / после изменения разрешения" : "До / после сжатия",
-                                      result: result, summary: summary, onClose: { reviewSheet = nil },
+            case .resizeComparison(let result, let summary, let keepingOriginals):
+                PhotoResizeComparison(result: result, summary: summary, onClose: { reviewSheet = nil },
                                       onReviewRemoval: keepingOriginals || safeMode ? nil : {
                     guard !safeMode else { return }
-                    reviewSheet = .cleanup(CleanupPlan(replacing: result, summary: summary, singlePhoto: singleResize))
+                    reviewSheet = .cleanup(CleanupPlan(replacing: result, summary: summary))
                 })
             }
             }
@@ -775,7 +770,7 @@ private struct ContentView: View {
                 confirmingKeepReset = false
                 if filter == .kept { setFilter(.all) }
                 switch reviewSheet {
-                case .cleanup, .matches, .similarSearch, .seriesQuality, .integrity, .rename, .convert, .resize, .compress,
+                case .cleanup, .matches, .similarSearch, .seriesQuality, .integrity, .rename, .convert, .compress,
                      .resizeComparison, .removeMetadata, .redaction, .export:
                     reviewSheet = nil
                 default: break
@@ -1349,16 +1344,7 @@ private struct ContentView: View {
                 .foregroundStyle(.secondary)
             Spacer()
             Menu("Для выбранных…") {
-                Button("Сравнить снимки…", action: startComparison)
-                    .disabled(targets.isEmpty || browsePhotos.count < 2 || refreshInProgress)
-                seriesQualityAction(for: targets)
-                exportAction(for: targets, scope: .selection)
-                compressionAction(for: targets, scope: .selection)
-                metadataRemovalAction(for: targets)
-                photoTagMenu(for: targets)
-                Divider()
-                Button("\(removalDestination.actionTitle)…", role: .destructive) { _ = reviewSelectedPhotos() }
-                    .disabled(safeMode)
+                photoActionsMenu(for: targets)
             }
             .disabled(targets.isEmpty)
             .fixedSize()
@@ -1369,7 +1355,7 @@ private struct ContentView: View {
 
     private func compressionAction(for targets: [Photo], scope: PhotoCompressionSheet.Scope) -> some View {
         Button("Сжать фото…") { reviewSheet = .compress(targets, scope: scope) }
-            .disabled(safeMode || !targets.contains(where: PhotoResize.supports))
+            .disabled(safeMode || busy || refreshInProgress || !targets.contains(where: PhotoResize.supports))
     }
 
     private func metadataRemovalAction(for targets: [Photo]) -> some View {
@@ -1436,7 +1422,7 @@ private struct ContentView: View {
             }
             .contextMenu(forSelectionType: URL.self) { ids in
                 let targets = entries.filter { ids.contains($0.id) }
-                photoContextMenu(targets)
+                photoActionsMenu(for: targets)
             }
             .listStyle(.sidebar)
             .environment(\.defaultMinListRowHeight, sidebarRowSize.minimumRowHeight)
@@ -1641,9 +1627,16 @@ private struct ContentView: View {
         return nil
     }
 
-    @ViewBuilder private func photoContextMenu(_ targets: [Photo]) -> some View {
+    @ViewBuilder private func photoActionsMenu(for targets: [Photo]) -> some View {
         if let first = targets.first {
             let single = targets.count == 1
+            if browsePhotos.count >= 2 {
+                Button("Сравнить снимки…") { startComparison(for: targets) }
+                    .disabled(busy || refreshInProgress || reviewSheet != nil)
+            }
+            if !single, !safeMode {
+                seriesQualityAction(for: targets)
+            }
             if single {
                 Button {
                     reviewSheet = .info(first)
@@ -1680,10 +1673,11 @@ private struct ContentView: View {
                 }
             }
             if !safeMode {
-                let canResize = single && PhotoResize.supports(first)
                 let canConvert = targets.contains(where: HEICConversion.supports) &&
                     targets.allSatisfy { $0.url.deletingLastPathComponent() == first.url.deletingLastPathComponent() }
                 Divider()
+                exportAction(for: targets, scope: .selection)
+                compressionAction(for: targets, scope: .selection)
                 if single {
                     Button {
                         reviewSheet = .redaction(first)
@@ -1693,13 +1687,6 @@ private struct ContentView: View {
                     .disabled(!canUseCullingCommands)
                 }
                 metadataRemovalAction(for: targets)
-                if canResize {
-                    Button {
-                        prepareResize(first)
-                    } label: {
-                        Label("Изменить разрешение…", systemImage: "arrow.up.left.and.arrow.down.right")
-                    }
-                }
                 if canConvert {
                     Button {
                         if single {
@@ -1710,13 +1697,11 @@ private struct ContentView: View {
                     } label: {
                         Label("Конвертировать в JPEG…", systemImage: "photo")
                     }
+                    .disabled(busy || refreshInProgress || reviewSheet != nil)
                 }
-                if !single {
-                    exportAction(for: targets, scope: .selection)
-                    compressionAction(for: targets, scope: .selection)
-                    Divider()
-                    Button("\(removalDestination.actionTitle)…", role: .destructive) { _ = reviewPhotos(targets) }
-                }
+                Divider()
+                Button("\(removalDestination.actionTitle)…", role: .destructive) { _ = reviewPhotos(targets) }
+                    .disabled(busy || reviewSheet != nil || notice != nil)
             }
         }
     }
@@ -1978,7 +1963,7 @@ private struct ContentView: View {
                                                  toggling: modifiers.contains(.command))
                         return selection
                     } actions: { photo in
-                        photoContextMenu([photo])
+                        photoActionsMenu(for: listSelection.photos(forContextClick: photo, in: entries))
                     }
                     .onAppear { overviewColumnCount = columnCount }
                     .onChange(of: columnCount) { overviewColumnCount = $0 }
@@ -2365,8 +2350,14 @@ private struct ContentView: View {
     }
 
     private func startComparison() {
-        guard !busy, !refreshInProgress, reviewSheet == nil, let selection else { return }
-        comparison = PhotoComparison(photos: browsePhotos, reference: selection, selected: listSelection.ids)
+        startComparison(for: selectedPhotos)
+    }
+
+    private func startComparison(for targets: [Photo]) {
+        guard !busy, !refreshInProgress, reviewSheet == nil, let first = targets.first else { return }
+        let ids = Set(targets.map(\.id))
+        let reference = selection.flatMap { ids.contains($0) ? $0 : nil } ?? first.id
+        comparison = PhotoComparison(photos: browsePhotos, reference: reference, selected: ids)
     }
 
     private func step(_ offset: Int) {
@@ -2975,70 +2966,33 @@ private struct ContentView: View {
         }
     }
 
-    private func queueResize(_ request: PendingResize) {
+    private func queueCompression(_ request: PendingCompression) {
         reviewSheet = nil
         guard beginFileWrite() else { return }
-        pendingResize = request
+        pendingCompression = request
         resizing = true
     }
 
-    private func startPendingResize() {
-        guard let request = pendingResize else { return }
-        pendingResize = nil
+    private func startPendingCompression() {
+        guard let request = pendingCompression else { return }
+        pendingCompression = nil
         Task {
             defer { resizing = false; fileWriteInProgress = false }
-            switch request {
-            case .single(let resize, let options, let keepingOriginal):
-                await createResizedCopy(resize, options: options, keepingOriginal: keepingOriginal)
-            case .batch(let targets, let preset, let keepingOriginals):
-                let result = await Task.detached(priority: .userInitiated) {
-                    PhotoCopies.compress(targets, using: preset)
-                }.value
-                photos.append(contentsOf: result.copies)
-                photos.sort(by: PhotoFolder.namePrecedes)
-                let summary = "Создано уменьшенных копий: \(result.copies.count). Оригиналы сохранены."
-                guard !result.copies.isEmpty else {
-                    reportBatch(summary: summary, failures: result.failures, successTitle: "Сжатие завершено",
-                                failureTitle: "Не все фото удалось сжать")
-                    return
-                }
-                let before = PhotoStorageSummary(photos: result.sources).sizeDescription
-                let after = PhotoStorageSummary(photos: result.copies).sizeDescription
-                reviewSheet = .resizeComparison(result, summary: "\(summary)\nРазмер этих файлов: \(before) → \(after).",
-                                                keepingOriginals: keepingOriginals, singleResize: false)
-            }
-        }
-    }
-
-    private func prepareResize(_ photo: Photo) {
-        guard !safeMode, !busy else { return }
-        runScan("Читаем разрешение снимка…", failureTitle: "Не удалось открыть снимок для изменения разрешения") {
-            try PhotoResize(photo: photo)
-        } review: { .resize($0) }
-    }
-
-    private func createResizedCopy(_ resize: PhotoResize, options: PhotoResize.Options, keepingOriginal: Bool) async {
-        do {
-            let previousIndex = browseSelectionIndex
-            let result = try await Task.detached(priority: .userInitiated) {
-                try PhotoCopies.resize(resize, using: options, requiresSavings: !keepingOriginal)
+            let result = await Task.detached(priority: .userInitiated) {
+                PhotoCopies.compress(request.targets, using: request.preset)
             }.value
             photos.append(contentsOf: result.copies)
             photos.sort(by: PhotoFolder.namePrecedes)
-            if keepingOriginal, sidebarSection == .folder, let copy = result.copies.first,
-               filter.includes(copy, tagIDs: tagIDsForFilter(on: copy)) {
-                listSelection.select(copy.id)
+            let summary = "Создано уменьшенных копий: \(result.copies.count). Оригиналы сохранены."
+            guard !result.copies.isEmpty else {
+                reportBatch(summary: summary, failures: result.failures, successTitle: "Сжатие завершено",
+                            failureTitle: "Не все фото удалось сжать")
+                return
             }
-            restoreBrowseSelection(at: previousIndex)
-
-            var summary = "Копия сохранена рядом с оригиналом."
-            if let target = resize.targetSize(for: options) {
-                let original = resize.original
-                summary += "\nРазрешение: \(original.width) × \(original.height) → \(target.width) × \(target.height) пикселей."
-            }
-            reviewSheet = .resizeComparison(result, summary: summary, keepingOriginals: keepingOriginal, singleResize: true)
-        } catch {
-            notice = Notice(title: "Не удалось изменить разрешение", message: error.localizedDescription)
+            let before = PhotoStorageSummary(photos: result.sources).sizeDescription
+            let after = PhotoStorageSummary(photos: result.copies).sizeDescription
+            reviewSheet = .resizeComparison(result, summary: "\(summary)\nРазмер этих файлов: \(before) → \(after).",
+                                            keepingOriginals: request.keepingOriginals)
         }
     }
 
@@ -3155,9 +3109,10 @@ private struct ContentView: View {
     }
 }
 
-private enum PendingResize {
-    case single(PhotoResize, PhotoResize.Options, keepingOriginal: Bool)
-    case batch([Photo], PhotoResize.Preset, keepingOriginals: Bool)
+private struct PendingCompression: Sendable {
+    let targets: [Photo]
+    let preset: PhotoResize.Preset
+    let keepingOriginals: Bool
 }
 
 private enum ReviewSheet: Identifiable {
@@ -3175,9 +3130,8 @@ private enum ReviewSheet: Identifiable {
     case rename(PhotoRenameFolder)
     case journal
     case convert(HEICConversion)
-    case resize(PhotoResize)
     case compress([Photo], scope: PhotoCompressionSheet.Scope)
-    case resizeComparison(PhotoCopies, summary: String, keepingOriginals: Bool, singleResize: Bool)
+    case resizeComparison(PhotoCopies, summary: String, keepingOriginals: Bool)
 
     var id: String {
         switch self {
@@ -3194,7 +3148,6 @@ private enum ReviewSheet: Identifiable {
         case .rename: return "rename"
         case .journal: return "journal"
         case .convert: return "convert"
-        case .resize: return "resize"
         case .compress: return "compress"
         case .resizeComparison: return "resizeComparison"
         case .seriesQuality: return "seriesQuality"
@@ -3245,10 +3198,9 @@ struct CleanupPlan: Sendable {
             : "Будут перемещены только выбранные фото."
     }
 
-    init(replacing result: PhotoCopies, summary: String, singlePhoto: Bool) {
+    init(replacing result: PhotoCopies, summary: String) {
         batches = result.replacementBatches
         replacementFailures = result.failures
-        isSinglePhoto = singlePhoto
         explanation = "\(summary)\nПри замене оригиналы из списка попадут в Корзину. Копии сохранятся в любом случае."
     }
 

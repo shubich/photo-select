@@ -3,7 +3,6 @@ import PhotoSelection
 import SwiftUI
 
 struct PhotoResizeComparison: View {
-    let title: String
     let result: PhotoCopies
     let summary: String
     let onClose: () -> Void
@@ -18,7 +17,7 @@ struct PhotoResizeComparison: View {
         let copy = result.copies[index]
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text(title).font(.title2.bold())
+                Text("До / после сжатия").font(.title2.bold())
                 Spacer()
                 Button("Вписать в окно") { camera = PhotoComparisonCamera() }
                 Button("100%") { camera = PhotoComparisonCamera(actualSize: true) }

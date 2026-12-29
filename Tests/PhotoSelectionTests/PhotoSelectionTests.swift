@@ -501,6 +501,20 @@ final class PhotoSelectionTests: XCTestCase {
         }
     }
 
+    func testPhotoGridContextActionsUseVisibleSelectionOnlyWhenClickingASelectedTile() throws {
+        try withFolder { folder in
+            let photos = try (1...4).map { try Photo(url: makeFile("photo\($0).jpg", in: folder)) }
+            let ids = photos.map(\.id)
+            var selection = PhotoListSelection()
+            selection.replace(with: [ids[0], ids[2], ids[3]], in: ids)
+            let visible = [photos[2], photos[1], photos[0]]
+
+            XCTAssertEqual(selection.photos(forContextClick: photos[0], in: visible).map(\.id), [ids[2], ids[0]])
+            XCTAssertEqual(selection.photos(forContextClick: photos[1], in: visible).map(\.id), [ids[1]])
+            XCTAssertEqual(selection.ids, [ids[0], ids[2], ids[3]])
+        }
+    }
+
     func testPhotoGridArrowsWrapAcrossRowsAndMoveVerticallyInTheSameColumn() throws {
         try withFolder { folder in
             let visible = try (1...7).map { try makeFile("photo\($0).jpg", in: folder) }

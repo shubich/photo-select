@@ -15,6 +15,10 @@ public struct PhotoListSelection {
         visible.filter { ids.contains($0.id) }
     }
 
+    package func photos(forContextClick clicked: Photo, in visible: [Photo]) -> [Photo] {
+        ids.contains(clicked.id) ? photos(in: visible) : [clicked]
+    }
+
     public func nextUnreviewed(in visible: [Photo]) -> URL? {
         let start = visible.firstIndex { $0.id == preview }.map { $0 + 1 } ?? 0
         return visible.dropFirst(start).first { !$0.isReviewed }?.id
