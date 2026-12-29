@@ -177,6 +177,23 @@ public enum CleanupRule: Equatable, Sendable {
     }
 }
 
+public struct SelectionCleanupChallenge: Sendable {
+    public static let minimumThreshold = 2
+
+    public let left: Int
+    public let right: Int
+
+    public init?(photoCount: Int, enabled: Bool, threshold: Int) {
+        guard enabled, photoCount >= max(Self.minimumThreshold, threshold) else { return nil }
+        left = Int.random(in: 2...9)
+        right = Int.random(in: 2...9)
+    }
+
+    public func accepts(_ answer: String) -> Bool {
+        Int(answer.trimmingCharacters(in: .whitespacesAndNewlines)) == left + right
+    }
+}
+
 public enum PhotoFolder {
     public static func load(_ folder: URL) throws -> [Photo] {
         let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .contentTypeKey]

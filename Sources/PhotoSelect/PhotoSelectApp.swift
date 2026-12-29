@@ -27,16 +27,44 @@ private enum SidebarDisplayMode: String {
     static let storageKey = "sidebarDisplayMode"
 }
 
+private enum CleanupProtectionSettings {
+    static let enabledKey = "selectionCleanupProtectionEnabled"
+    static let thresholdKey = "selectionCleanupProtectionThreshold"
+}
+
 private struct PhotoSelectSettings: View {
     @AppStorage(SidebarDisplayMode.storageKey) private var sidebarDisplayMode: SidebarDisplayMode = .names
+    @AppStorage(CleanupProtectionSettings.enabledKey) private var cleanupProtectionEnabled = true
+    @AppStorage(CleanupProtectionSettings.thresholdKey) private var cleanupProtectionThreshold =
+        SelectionCleanupChallenge.minimumThreshold
 
     var body: some View {
-        Form {
-            Picker("Вид списка фотографий", selection: $sidebarDisplayMode) {
-                Text("Только имена").tag(SidebarDisplayMode.names)
-                Text("Имена с миниатюрами").tag(SidebarDisplayMode.thumbnails)
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Вид списка фотографий").font(.headline)
+                Picker("Вид списка фотографий", selection: $sidebarDisplayMode) {
+                    Text("Только имена").tag(SidebarDisplayMode.names)
+                    Text("Имена с миниатюрами").tag(SidebarDisplayMode.thumbnails)
+                }
+                .pickerStyle(.radioGroup)
+                .labelsHidden()
             }
-            .pickerStyle(.radioGroup)
+            Divider()
+            Toggle(isOn: $cleanupProtectionEnabled) {
+                Text("Защита от случайного удаления при отборе")
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: 8) {
+                Text("Запрашивать пример от")
+                TextField("Порог в фотографиях", value: Binding(
+                    get: { max(SelectionCleanupChallenge.minimumThreshold, cleanupProtectionThreshold) },
+                    set: { cleanupProtectionThreshold = max(SelectionCleanupChallenge.minimumThreshold, $0) }
+                ), format: .number.grouping(.never))
+                .labelsHidden()
+                .frame(width: 72)
+                Text("фото")
+            }
+            .disabled(!cleanupProtectionEnabled)
         }
         .padding(20)
         .frame(width: 420)
@@ -75,6 +103,9 @@ private struct ContentView: View {
     private static let favoritePathsKey = "favoritePhotoPaths"
 
     @AppStorage(SidebarDisplayMode.storageKey) private var sidebarDisplayMode: SidebarDisplayMode = .names
+    @AppStorage(CleanupProtectionSettings.enabledKey) private var cleanupProtectionEnabled = true
+    @AppStorage(CleanupProtectionSettings.thresholdKey) private var cleanupProtectionThreshold =
+        SelectionCleanupChallenge.minimumThreshold
     @State private var folder: URL?
     @State private var photos: [Photo] = []
     @State private var selection: URL?
@@ -135,8 +166,9 @@ private struct ContentView: View {
         })
         .sheet(item: $reviewSheet) { sheet in
             switch sheet {
-            case .cleanup(let plan):
-                CleanupSheet(plan: plan, onConfirm: { confirm(plan) }, onCancel: { reviewSheet = nil })
+            case .cleanup(let plan, let challenge):
+                CleanupSheet(plan: plan, challenge: challenge, onConfirm: { confirm(plan) },
+                             onCancel: { reviewSheet = nil })
             case .matches(let kind, let result):
                 MatchReview(kind: kind, result: result, onCleanGroup: clean,
                             onClose: { reviewSheet = nil })
@@ -736,7 +768,9 @@ private struct ContentView: View {
     private func review() {
         let batch = candidates
         guard !batch.isEmpty, activeRule != .unmarked || keptCount > 0 else { return }
-        reviewSheet = .cleanup(CleanupPlan(photos: batch, rule: activeRule))
+        let challenge = SelectionCleanupChallenge(photoCount: batch.count, enabled: cleanupProtectionEnabled,
+                                                  threshold: cleanupProtectionThreshold)
+        reviewSheet = .cleanup(CleanupPlan(photos: batch, rule: activeRule), challenge: challenge)
     }
 
     private func reviewSinglePhoto() -> Bool {
@@ -960,7 +994,7 @@ private struct ContentView: View {
 }
 
 private enum ReviewSheet: Identifiable {
-    case cleanup(CleanupPlan)
+    case cleanup(CleanupPlan, challenge: SelectionCleanupChallenge? = nil)
     case matches(MatchKind, MatchResult)
     case integrity(IntegrityResult)
     case info(Photo)
@@ -1028,9 +1062,20 @@ struct CleanupResult: Sendable {
 
 struct CleanupSheet: View {
     let plan: CleanupPlan
+    var challenge: SelectionCleanupChallenge?
     var cancelTitle = "Отмена"
     let onConfirm: () -> Void
     let onCancel: () -> Void
+    @State private var answer = ""
+    @State private var confirmed = false
+
+    private var canConfirm: Bool { !confirmed && (challenge?.accepts(answer) ?? true) }
+
+    private func confirm() {
+        guard canConfirm else { return }
+        confirmed = true
+        onConfirm()
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -1045,16 +1090,21 @@ struct CleanupSheet: View {
                 }
             }
             .frame(minHeight: 220)
+            if let challenge {
+                LabeledContent("Решите пример: \(challenge.left) + \(challenge.right) =") {
+                    TextField("Ответ", text: $answer)
+                        .frame(width: 80)
+                        .accessibilityLabel("Ответ на пример: \(challenge.left) плюс \(challenge.right)")
+                        .onSubmit(confirm)
+                }
+            }
             HStack {
                 Spacer()
                 Button(cancelTitle, action: onCancel).keyboardShortcut(.cancelAction)
-                if plan.isSinglePhoto {
-                    Button("В Корзину", role: .destructive, action: onConfirm)
-                        .buttonStyle(.borderedProminent)
-                        .keyboardShortcut(.defaultAction)
-                } else {
-                    Button("В Корзину", role: .destructive, action: onConfirm)
-                }
+                Button("В Корзину", role: .destructive, action: confirm)
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!canConfirm)
             }
         }
         .padding(20)

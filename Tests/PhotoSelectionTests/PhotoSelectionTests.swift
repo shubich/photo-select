@@ -21,6 +21,24 @@ final class PhotoSelectionTests: XCTestCase {
         }
     }
 
+    func testSelectionCleanupChallengeStartsAtConfiguredThresholdOnlyWhenEnabled() {
+        XCTAssertNil(SelectionCleanupChallenge(photoCount: 20, enabled: false, threshold: 2))
+        XCTAssertNil(SelectionCleanupChallenge(photoCount: 1, enabled: true, threshold: 1))
+        XCTAssertNotNil(SelectionCleanupChallenge(photoCount: 2, enabled: true, threshold: 2))
+        XCTAssertNil(SelectionCleanupChallenge(photoCount: 4, enabled: true, threshold: 5))
+        XCTAssertNotNil(SelectionCleanupChallenge(photoCount: 5, enabled: true, threshold: 5))
+        XCTAssertNotNil(SelectionCleanupChallenge(photoCount: 6, enabled: true, threshold: 5))
+    }
+
+    func testSelectionCleanupChallengeAcceptsOnlyTheCorrectSum() throws {
+        let challenge = try XCTUnwrap(SelectionCleanupChallenge(photoCount: 2, enabled: true, threshold: 2))
+        let sum = challenge.left + challenge.right
+        XCTAssertFalse(challenge.accepts(""))
+        XCTAssertFalse(challenge.accepts(String(sum + 1)))
+        XCTAssertFalse(challenge.accepts("\(sum)abc"))
+        XCTAssertTrue(challenge.accepts(" \(sum) "))
+    }
+
     func testFolderLoadsOnlyVisibleTopLevelImageFilesInNaturalOrder() throws {
         try withFolder { folder in
             let second = try makeFile("photo2.jpg", in: folder)
