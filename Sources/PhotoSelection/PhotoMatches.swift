@@ -37,6 +37,12 @@ public struct PhotoGroup: Identifiable, Sendable {
 }
 
 public struct TrashBatch: Sendable {
+    public struct Result: Sendable {
+        public let moves: [PhotoFileMove]
+        public let failures: [String]
+        public var moved: Set<URL> { Set(moves.map(\.original)) }
+    }
+
     public let photos: [Photo]
     public let retained: [Photo]
 
@@ -49,28 +55,30 @@ public struct TrashBatch: Sendable {
         Self(photos: photos.filter { !paths.contains($0.url.path) }, retained: retained)
     }
 
-    public func moveToTrash() -> (moved: Set<URL>, failures: [String]) {
+    public func moveToTrash() -> Result {
         move(to: .trash)
     }
 
-    public func move(to destination: PhotoRemovalDestination) -> (moved: Set<URL>, failures: [String]) {
+    public func move(to destination: PhotoRemovalDestination) -> Result {
         do {
             for photo in retained { try photo.verifyUnchanged() }
         } catch {
-            return ([], photos.map { "\($0.name): оставляемый файл недоступен или изменился. \(error.localizedDescription)" })
+            return Result(moves: [], failures: photos.map {
+                "\($0.name): оставляемый файл недоступен или изменился. \(error.localizedDescription)"
+            })
         }
 
-        var moved = Set<URL>()
+        var moves: [PhotoFileMove] = []
         var failures: [String] = []
         for photo in photos {
             do {
-                try destination.move(photo)
-                moved.insert(photo.id)
+                let target = try destination.move(photo)
+                moves.append(PhotoFileMove(original: photo.id, destination: target))
             } catch {
                 failures.append("\(photo.name): \(error.localizedDescription)")
             }
         }
-        return (moved, failures)
+        return Result(moves: moves, failures: failures)
     }
 }
 

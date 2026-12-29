@@ -48,13 +48,20 @@ public struct Photo: Identifiable, Sendable {
     func renamed(to name: String, exclusiveRename: (URL, URL) -> Int32 = Self.exclusiveRename) throws -> Photo {
         let destination = url.deletingLastPathComponent().appendingPathComponent(name, isDirectory: false)
         try verifyUnchanged()
-        switch exclusiveRename(url, destination) {
+        let keptStamp = try Self.moveWithoutReplacing(from: url, to: destination, exclusiveRename: exclusiveRename)
+        return Photo(url: destination, original: self, stamp: keptStamp ? stamp : try FileStamp(url: destination))
+    }
+
+    @discardableResult
+    static func moveWithoutReplacing(from source: URL, to destination: URL,
+                                     exclusiveRename: (URL, URL) -> Int32 = Self.exclusiveRename) throws -> Bool {
+        switch exclusiveRename(source, destination) {
         case 0:
-            return Photo(url: destination, original: self, stamp: stamp)
-        case ENOTSUP, EOPNOTSUPP:
-            // ExFAT and some other volumes don't implement RENAME_EXCL.
-            try FileManager.default.moveItem(at: url, to: destination)
-            return Photo(url: destination, original: self, stamp: try FileStamp(url: destination))
+            return true
+        case ENOTSUP, EOPNOTSUPP, EXDEV:
+            // Fall back for cross-volume moves and filesystems without RENAME_EXCL.
+            try FileManager.default.moveItem(at: source, to: destination)
+            return false
         case let status:
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(status))
         }
@@ -68,9 +75,12 @@ public struct Photo: Identifiable, Sendable {
         }
     }
 
-    public func moveToTrash(using fileManager: FileManager = .default) throws {
+    @discardableResult
+    public func moveToTrash(using fileManager: FileManager = .default) throws -> URL? {
         try verifyUnchanged(using: fileManager)
-        try fileManager.trashItem(at: url, resultingItemURL: nil)
+        var destination: NSURL?
+        try fileManager.trashItem(at: url, resultingItemURL: &destination)
+        return destination as URL?
     }
 
     public func verifyUnchanged(using fileManager: FileManager = .default) throws {

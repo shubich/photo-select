@@ -585,6 +585,7 @@ final class PhotoSelectionTests: XCTestCase {
             let photo = try Photo(url: invalid)
             let result = try HEICConversion(folder: folder, photos: [photo]).apply(keepingOriginals: false) { _ in
                 XCTFail("A failed conversion must not move the original to Trash")
+                return nil
             }
             XCTAssertEqual(result.failures.count, 1)
             XCTAssertTrue(result.copies.isEmpty)
@@ -608,6 +609,7 @@ final class PhotoSelectionTests: XCTestCase {
             let result = try filtered.apply(keepingOriginals: false) { photo in
                 XCTAssertEqual(photo.id, other)
                 try FileManager.default.removeItem(at: photo.url)
+                return nil
             }
             XCTAssertTrue(result.failures.isEmpty, result.failures.joined(separator: "\n"))
             XCTAssertEqual(result.copies.map(\.name), ["other.jpg"])
@@ -633,6 +635,7 @@ final class PhotoSelectionTests: XCTestCase {
                 let jpeg = try XCTUnwrap(CGImageSourceCreateWithURL(target as CFURL, nil))
                 XCTAssertNotNil(CGImageSourceCreateImageAtIndex(jpeg, 0, nil))
                 try FileManager.default.moveItem(at: original.url, to: trashed)
+                return trashed
             }
 
             XCTAssertTrue(result.failures.isEmpty, result.failures.joined(separator: "\n"))
@@ -643,6 +646,9 @@ final class PhotoSelectionTests: XCTestCase {
             XCTAssertTrue(FileManager.default.fileExists(atPath: other.path))
             XCTAssertFalse(FileManager.default.fileExists(atPath: selected.path))
             XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent("other.jpg").path))
+            var journal = try XCTUnwrap(PhotoFileJournal(operation: .trash, moves: result.moves))
+            XCTAssertEqual(journal.restore().map(\.original), [selected])
+            XCTAssertTrue(FileManager.default.fileExists(atPath: target.path))
         }
     }
 
@@ -711,6 +717,70 @@ final class PhotoSelectionTests: XCTestCase {
                 XCTAssertEqual(try Data(contentsOf: url), Data([0]))
             }
             XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent("photo_2.jpg").path))
+        }
+    }
+
+    func testFileJournalRestoresRenameAfterReloadAndRecordsCompletion() throws {
+        try withFolder { folder in
+            let original = try makeFile("original.jpg", in: folder)
+            let photo = try Photo(url: original)
+            let plan = try PhotoRenameFolder(folder: folder, photos: [photo]).plan(parts: [.text], text: "new")
+            let result = plan.apply()
+            XCTAssertTrue(result.failures.isEmpty)
+            let destination = try XCTUnwrap(result.renamed[photo.id]?.url)
+            let store = PhotoFileJournalStore(directory: folder.appendingPathComponent("data"))
+            try store.save(XCTUnwrap(PhotoFileJournal(operation: .rename, moves: result.moves)))
+
+            var reloaded = try XCTUnwrap(store.load())
+            XCTAssertEqual(reloaded.moves.first?.original, photo.id)
+            XCTAssertEqual(reloaded.moves.first?.destination, destination)
+            XCTAssertEqual(reloaded.restore().map(\.original), [photo.id])
+            XCTAssertEqual(try Data(contentsOf: original), Data([0]))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: destination.path))
+
+            try store.save(reloaded)
+            var completed = try XCTUnwrap(store.load())
+            XCTAssertEqual(completed.moves.first?.restored, true)
+            XCTAssertTrue(completed.restore().isEmpty)
+            try store.reset()
+            XCTAssertNil(try store.load())
+            XCTAssertEqual(try Data(contentsOf: original), Data([0]))
+        }
+    }
+
+    func testFileJournalRestoresOnlyAvailableUnchangedFilesAndCanRetryAConflict() throws {
+        try withFolder { folder in
+            let manager = FileManager.default
+            let target = folder.appendingPathComponent("Removed", isDirectory: true).resolvingSymlinksInPath()
+            try manager.createDirectory(at: target, withIntermediateDirectories: false)
+            let originals = try ["good.jpg", "occupied.jpg", "changed.jpg", "missing.jpg"].map {
+                try makeFile($0, in: folder)
+            }
+            let occupiedDestination = target.appendingPathComponent("good.jpg")
+            try Data([1]).write(to: occupiedDestination)
+            let result = TrashBatch(photos: try originals.map(Photo.init(url:))).move(to: .folder(target))
+            XCTAssertTrue(result.failures.isEmpty)
+            var journal = try XCTUnwrap(PhotoFileJournal(operation: .moveToFolder, moves: result.moves))
+            XCTAssertEqual(journal.moves.first?.destination?.lastPathComponent, "good_2.jpg")
+            try Data([2]).write(to: originals[1])
+            let changedDestination = try XCTUnwrap(journal.moves[2].destination)
+            try Data([3]).write(to: changedDestination, options: .atomic)
+            try manager.removeItem(at: XCTUnwrap(journal.moves[3].destination))
+
+            XCTAssertEqual(journal.restore().map(\.original), [originals[0]])
+            XCTAssertEqual(journal.moves.filter { $0.failure != nil }.count, 3)
+            XCTAssertEqual(journal.moves[1].failure, "Исходный путь занят.")
+            XCTAssertEqual(try Data(contentsOf: originals[0]), Data([0]))
+            XCTAssertEqual(try Data(contentsOf: occupiedDestination), Data([1]))
+            XCTAssertEqual(try Data(contentsOf: originals[1]), Data([2]))
+            XCTAssertEqual(try Data(contentsOf: changedDestination), Data([3]))
+            XCTAssertFalse(manager.fileExists(atPath: originals[3].path))
+
+            try manager.removeItem(at: originals[1])
+            XCTAssertEqual(journal.restore().map(\.original), [originals[1]])
+            XCTAssertEqual(try Data(contentsOf: originals[1]), Data([0]))
+            XCTAssertTrue(journal.moves[0].restored)
+            XCTAssertNil(journal.moves[1].failure)
         }
     }
 
@@ -803,12 +873,14 @@ final class PhotoSelectionTests: XCTestCase {
             let trashURL = folder.appendingPathComponent(".trash-test")
             let result = try resize.apply(options, keepingOriginal: false) { original in
                 try manager.moveItem(at: original.url, to: trashURL)
+                return trashURL
             }
             XCTAssertTrue(result.replacedOriginal)
             XCTAssertTrue(result.copy.keep)
             XCTAssertEqual(result.copy.rating, 4)
             XCTAssertTrue(manager.fileExists(atPath: result.copy.url.path))
             XCTAssertFalse(manager.fileExists(atPath: url.path))
+            XCTAssertEqual(result.move?.destination, trashURL)
         }
     }
 
@@ -818,6 +890,7 @@ final class PhotoSelectionTests: XCTestCase {
             let resize = try PhotoResize(photo: Photo(url: url))
             XCTAssertThrowsError(try resize.apply(.custom(pixels: 512, axis: .width), keepingOriginal: false) { _ in
                 XCTFail("Larger copies must not replace the original")
+                return nil
             })
             XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), [url.lastPathComponent])
         }

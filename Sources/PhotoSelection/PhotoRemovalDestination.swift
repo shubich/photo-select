@@ -4,10 +4,10 @@ public enum PhotoRemovalDestination: Sendable {
     case trash
     case folder(URL)
 
-    func move(_ photo: Photo, using manager: FileManager = .default) throws {
+    func move(_ photo: Photo, using manager: FileManager = .default) throws -> URL? {
         switch self {
         case .trash:
-            try photo.moveToTrash(using: manager)
+            return try photo.moveToTrash(using: manager)
         case .folder(let folder):
             let sourceFolder = photo.url.deletingLastPathComponent().resolvingSymlinksInPath()
             let targetFolder = folder.resolvingSymlinksInPath()
@@ -30,8 +30,9 @@ public enum PhotoRemovalDestination: Sendable {
             while true {
                 try photo.verifyUnchanged(using: manager)
                 do {
-                    try manager.moveItem(at: photo.url, to: targetFolder.appendingPathComponent(name, isDirectory: false))
-                    return
+                    let targetURL = targetFolder.appendingPathComponent(name, isDirectory: false)
+                    try manager.moveItem(at: photo.url, to: targetURL)
+                    return targetURL
                 } catch let error as CocoaError where error.code == .fileWriteFileExists {
                     guard let nextName = PhotoFilename.make(stem: stem, suffix: "_\(number)", extensionSuffix: extensionSuffix) else {
                         throw MoveError.nameUnavailable

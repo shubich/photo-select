@@ -34,15 +34,20 @@ private enum AppData {
     static let overviewZoomKey = "photoOverviewZoom"
     static let legacyTileWidthKey = "photoOverviewTileWidth"
 
-    static var progress: PhotoProgressStore {
-        let directory = URL.applicationSupportDirectory
+    private static var directory: URL {
+        URL.applicationSupportDirectory
             .appendingPathComponent(Bundle.main.bundleIdentifier ?? "local.photoselect.app", isDirectory: true)
-            .appendingPathComponent("FolderProgress", isDirectory: true)
-        return PhotoProgressStore(directory: directory)
     }
+
+    static var progress: PhotoProgressStore {
+        PhotoProgressStore(directory: directory.appendingPathComponent("FolderProgress", isDirectory: true))
+    }
+
+    static var journal: PhotoFileJournalStore { PhotoFileJournalStore(directory: directory) }
 
     static func reset() throws {
         try progress.reset()
+        try journal.reset()
         let keys = [favoritePathsKey, overviewZoomKey, legacyTileWidthKey, SidebarDisplayMode.storageKey,
                     CleanupProtectionSettings.enabledKey, CleanupProtectionSettings.thresholdKey,
                     RemovalSettings.folderPathKey, FileSafetySettings.safeModeKey, FileSafetySettings.savesRotationKey]
@@ -164,7 +169,7 @@ private struct PhotoSelectSettings: View {
                     }
                 }
             } message: {
-                Text("Настройки, избранное и сохранённый прогресс во всех папках будут сброшены. Фотографии и папки не изменятся.")
+                Text("Настройки, избранное, прогресс во всех папках и журнал файловых операций будут сброшены. Фотографии и папки не изменятся.")
             }
         }
         .padding(20)
@@ -275,12 +280,16 @@ private struct ContentView: View {
     @State private var mode: CleanupMode = .unmarked
     @State private var threshold = 2
     @State private var reviewSheet: ReviewSheet?
+    @State private var fileJournal: PhotoFileJournal?
+    @State private var journalIssue: String?
+    @State private var journalRefreshIssue: String?
     @State private var notice: Notice?
     @State private var confirmingKeepReset = false
     @State private var loading = false
     @State private var cleaning = false
     @State private var rotating = false
     @State private var renaming = false
+    @State private var restoringFiles = false
     @State private var converting = false
     @State private var resizing = false
     @State private var pendingCompression: (photos: [Photo], preset: PhotoResize.Preset, keepingOriginals: Bool)?
@@ -317,7 +326,7 @@ private struct ContentView: View {
     }
     private var keptCount: Int { photos.filter(\.keep).count }
     private var busy: Bool {
-        loading || cleaning || rotating || renaming || converting || resizing || exporting || scanActivity != nil
+        loading || cleaning || rotating || renaming || restoringFiles || converting || resizing || exporting || scanActivity != nil
     }
     private var currentProgress: PhotoFolderProgress? {
         guard savedProgress != nil else { return nil }
@@ -424,6 +433,10 @@ private struct ContentView: View {
                 PhotoInfo(photo: photo, onClose: { reviewSheet = nil })
             case .rename(let folder):
                 PhotoRenameSheet(folder: folder, onConfirm: confirmRename, onCancel: { reviewSheet = nil })
+            case .journal:
+                PhotoJournalSheet(journal: $fileJournal, issue: $journalIssue, refreshIssue: $journalRefreshIssue,
+                                  restoring: $restoringFiles, safeMode: $safeMode,
+                                  onRestore: restoreJournal, onClose: { reviewSheet = nil })
             case .convert(let conversion):
                 HEICConversionSheet(conversion: conversion, favoritePaths: favoritePaths,
                                     onConfirm: confirmConversion,
@@ -590,12 +603,14 @@ private struct ContentView: View {
                           : "Поиск по всей открытой папке, независимо от фильтра")
                     Menu("Действия…") {
                         Button("Переименовать файлы…", action: prepareRename)
+                            .disabled(safeMode || photos.isEmpty)
                         Button("Конвертировать HEIC в JPEG…") { prepareConversion() }
-                            .disabled(!photos.contains(where: HEICConversion.supports))
+                            .disabled(safeMode || !photos.contains(where: HEICConversion.supports))
                         compressionAction(for: photos, scope: .folder)
+                        Divider()
+                        Button("Журнал файловых операций…", action: showJournal)
                     }
-                    .disabled(safeMode || photos.isEmpty)
-                    .help("Действия для всей открытой папки, независимо от фильтра")
+                    .help("Действия для всей папки и журнал последней файловой операции")
                 }
                 .fixedSize(horizontal: true, vertical: false)
                 if folderExpanded && folder != nil {
@@ -1597,8 +1612,92 @@ private struct ContentView: View {
                 previewDetails = nil
                 previewRevision += 1
             }
-            reportBatch(summary: "Переименовано: \(result.renamed.count).", failures: result.failures,
+            let warning = recordMoves(result.moves, operation: .rename)
+            reportBatch(summary: "Переименовано: \(result.renamed.count)." + warning.journalSuffix, failures: result.failures,
                         successTitle: "Переименование завершено", failureTitle: "Не все фото удалось переименовать")
+        }
+    }
+
+    private func showJournal() {
+        guard !busy, reviewSheet == nil else { return }
+        if fileJournal == nil {
+            do {
+                fileJournal = try AppData.journal.load()
+                journalIssue = nil
+            } catch {
+                journalIssue = "Не удалось открыть журнал: \(error.localizedDescription)"
+            }
+        }
+        journalRefreshIssue = nil
+        reviewSheet = .journal
+    }
+
+    private func saveJournal(_ journal: PhotoFileJournal) -> String? {
+        fileJournal = journal
+        do {
+            try AppData.journal.save(journal)
+            journalIssue = nil
+        } catch {
+            journalIssue = "Не удалось сохранить журнал на диск: \(error.localizedDescription)"
+        }
+        return journalIssue
+    }
+
+    private func recordMoves(_ moves: [PhotoFileMove], operation: PhotoFileJournal.Operation) -> String? {
+        guard let journal = PhotoFileJournal(operation: operation, moves: moves) else { return nil }
+        let issue = saveJournal(journal)
+        let untrackedCount = moves.filter { !$0.canAttemptRestore }.count
+        guard untrackedCount > 0 else { return issue }
+        let warning = "Нет данных для восстановления файлов: \(untrackedCount). Подробности — в журнале."
+        return warning + issue.journalSuffix
+    }
+
+    private func restoreJournal() {
+        guard !busy, let journal = fileJournal, journal.moves.contains(where: \.canAttemptRestore),
+              beginFileWrite() else { return }
+        restoringFiles = true
+        journalRefreshIssue = nil
+        let openFolder = folder
+        Task {
+            defer { restoringFiles = false; fileWriteInProgress = false }
+            let (updated, restored) = await Task.detached(priority: .userInitiated) {
+                var updated = journal
+                let restored = updated.restore()
+                return (updated, restored)
+            }.value
+            _ = saveJournal(updated)
+            guard !restored.isEmpty else { return }
+
+            let previousIndex = browseSelectionIndex
+            let renames = journal.operation == .rename ? restored : []
+            let replacements = Dictionary(uniqueKeysWithValues: renames.compactMap { move in
+                move.destination.map { ($0, move.original) }
+            })
+            do {
+                guard let openFolder else {
+                    if !replacements.isEmpty { remapFavoritesAndSelection(replacements) }
+                    return
+                }
+                var loaded = try await Task.detached(priority: .userInitiated) { try PhotoFolder.load(openFolder) }.value
+                if !renames.isEmpty {
+                    let sources = Dictionary(uniqueKeysWithValues: photos.map { ($0.id, $0) })
+                    let movesByOriginal = Dictionary(uniqueKeysWithValues: renames.map { ($0.original, $0) })
+                    for index in loaded.indices {
+                        guard let move = movesByOriginal[loaded[index].id], let destination = move.destination,
+                              let source = sources[destination], move.matchesDestination(source) else { continue }
+                        loaded[index].copyReview(from: source)
+                    }
+                    remapFavoritesAndSelection(replacements)
+                }
+                if let updated = PhotoFolder.updates(from: loaded, preserving: photos) {
+                    photos = updated
+                    previewDetails = nil
+                    previewRevision += 1
+                    restoreBrowseSelection(at: previousIndex)
+                }
+            } catch {
+                journalRefreshIssue = "Файлы восстановлены, но не удалось обновить открытую папку: \(error.localizedDescription)"
+            }
         }
     }
 
@@ -1645,6 +1744,7 @@ private struct ContentView: View {
                 restoreBrowseSelection(at: previousIndex)
                 var summary = "Создано копий JPEG: \(result.copies.count)."
                 if !keepingOriginals { summary += " Оригиналов в Корзине: \(result.replacements.count)." }
+                summary += recordMoves(result.moves, operation: .trash).journalSuffix
                 reportBatch(summary: summary, failures: result.failures,
                             successTitle: "Конвертация завершена", failureTitle: "При конвертации возникли ошибки")
             } catch {
@@ -1755,6 +1855,9 @@ private struct ContentView: View {
                 }
                 if result.replacedOriginal {
                     details += "\nОригинал в Корзине. Место освободится после её очистки."
+                    if let move = result.move {
+                        details += recordMoves([move], operation: .trash).journalSuffix
+                    }
                 } else if let failure = result.trashFailure {
                     details += "\nНе удалось отправить оригинал в Корзину: \(failure)"
                 }
@@ -1792,9 +1895,10 @@ private struct ContentView: View {
         Task {
             guard let result = await clean(plan, destination: destination) else { return }
             if !result.failures.isEmpty {
-                notice = Notice(title: "Не все фото удалось переместить", message: result.failureMessage)
-            } else if !plan.isSinglePhoto {
-                notice = Notice(title: "Фото перемещены", message: result.movedDescription)
+                notice = Notice(title: "Не все фото удалось переместить",
+                                message: result.failureMessage + result.journalWarning.journalSuffix)
+            } else if !plan.isSinglePhoto || result.journalWarning != nil {
+                notice = Notice(title: "Фото перемещены", message: result.movedDescription + result.journalWarning.journalSuffix)
             }
         }
     }
@@ -1816,17 +1920,25 @@ private struct ContentView: View {
         guard beginFileWrite() else { return nil }
         cleaning = true
         defer { cleaning = false; fileWriteInProgress = false }
-        let result = await Task.detached(priority: .userInitiated) {
-            var moved = Set<URL>()
+        let (moves, failures) = await Task.detached(priority: .userInitiated) {
+            var moves: [PhotoFileMove] = []
             var failures: [String] = []
             for batch in plan.batches where !batch.photos.isEmpty {
                 let result = batch.move(to: destination)
-                moved.formUnion(result.moved)
+                moves.append(contentsOf: result.moves)
                 failures.append(contentsOf: result.failures)
             }
-            let summary = PhotoStorageSummary(photos: plan.photos, including: moved)
-            return CleanupResult(moved: moved, failures: failures, summary: summary, destination: destination)
+            return (moves, failures)
         }.value
+        let operation: PhotoFileJournal.Operation = switch destination {
+        case .trash: .trash
+        case .folder: .moveToFolder
+        }
+        let warning = recordMoves(moves, operation: operation)
+        let moved = Set(moves.map(\.original))
+        let result = CleanupResult(moved: moved, failures: failures,
+                                   summary: PhotoStorageSummary(photos: plan.photos, including: moved),
+                                   destination: destination, journalWarning: warning)
         let previousIndex = listSelection.ids.count <= 1 ? browseSelectionIndex : nil
         if plan.compressionFailures != nil {
             let replacements = plan.batches.compactMap { batch -> (original: URL, copy: URL)? in
@@ -1856,6 +1968,7 @@ private enum ReviewSheet: Identifiable {
     case integrity(IntegrityResult)
     case info(Photo)
     case rename(PhotoRenameFolder)
+    case journal
     case convert(HEICConversion)
     case resize(PhotoResize)
     case compress([Photo], scope: PhotoCompressionSheet.Scope)
@@ -1867,6 +1980,7 @@ private enum ReviewSheet: Identifiable {
         case .integrity: return "integrity"
         case .info: return "info"
         case .rename: return "rename"
+        case .journal: return "journal"
         case .convert: return "convert"
         case .resize: return "resize"
         case .compress: return "compress"
@@ -1939,6 +2053,7 @@ struct CleanupResult: Sendable {
     let failures: [String]
     let summary: PhotoStorageSummary
     let destination: PhotoRemovalDestination
+    let journalWarning: String?
 
     var movedDescription: String {
         "Перемещено: \(summary.count) · \(summary.sizeDescription).\n\(destination.locationDescription)"
@@ -1948,6 +2063,10 @@ struct CleanupResult: Sendable {
         let details = failures.prefix(5).joined(separator: "\n")
         return "\(movedDescription)\nНе перемещено: \(failures.count).\n\n\(details)"
     }
+}
+
+private extension Optional where Wrapped == String {
+    var journalSuffix: String { map { "\n\n\($0)" } ?? "" }
 }
 
 extension PhotoRemovalDestination {

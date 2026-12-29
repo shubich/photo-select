@@ -18,6 +18,7 @@ struct MatchReview: View {
     @State private var cleaningGroup = false
     @State private var partiallyCleanedGroup: PhotoGroup?
     @State private var groupFailure: String?
+    @State private var journalWarning: String?
     @State private var movedSummary = PhotoStorageSummary()
 
     var body: some View {
@@ -54,6 +55,7 @@ struct MatchReview: View {
             VStack(alignment: .leading, spacing: 12) {
                 Text(kind == .duplicates ? "Точные дубликаты" : "Похожие снимки")
                     .font(.title2.bold())
+                if let journalWarning { Text(journalWarning).foregroundStyle(.red) }
                 if !result.failures.isEmpty {
                     DisclosureGroup("Не удалось проверить фото: \(result.failures.count)") {
                         ScrollView {
@@ -197,6 +199,7 @@ struct MatchReview: View {
             defer { cleaningGroup = false }
             guard let cleanup = await onCleanGroup(plan, destination) else { return }
             movedSummary.add(cleanup.summary)
+            journalWarning = cleanup.journalWarning
             if cleanup.failures.isEmpty {
                 advanceGroup()
             } else {

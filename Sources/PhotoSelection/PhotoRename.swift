@@ -106,6 +106,7 @@ public struct PhotoRenamePlan: Sendable {
     public struct Result: Sendable {
         public let renamed: [URL: Photo]
         public let failures: [String]
+        public let moves: [PhotoFileMove]
     }
 
     public let entries: [Entry]
@@ -113,14 +114,17 @@ public struct PhotoRenamePlan: Sendable {
     public func apply() -> Result {
         var renamed: [URL: Photo] = [:]
         var failures: [String] = []
+        var moves: [PhotoFileMove] = []
         for entry in entries {
             guard let name = entry.newName else { continue }
             do {
-                renamed[entry.id] = try entry.photo.renamed(to: name)
+                let photo = try entry.photo.renamed(to: name)
+                renamed[entry.id] = photo
+                moves.append(PhotoFileMove(original: entry.id, renamed: photo))
             } catch {
                 failures.append("«\(entry.photo.name)» → «\(name)»: \(error.localizedDescription)")
             }
         }
-        return Result(renamed: renamed, failures: failures)
+        return Result(renamed: renamed, failures: failures, moves: moves)
     }
 }

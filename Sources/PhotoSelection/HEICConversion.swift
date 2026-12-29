@@ -7,6 +7,7 @@ public struct HEICConversion: Sendable {
         public let copies: [Photo]
         public let replacements: [URL: URL]
         public let failures: [String]
+        public let moves: [PhotoFileMove]
     }
 
     private let folder: URL
@@ -41,8 +42,8 @@ public struct HEICConversion: Sendable {
         try apply(keepingOriginals: keepingOriginals, moveToTrash: { try $0.moveToTrash() })
     }
 
-    func apply(keepingOriginals: Bool, moveToTrash: (Photo) throws -> Void) throws -> Result {
-        guard !photos.isEmpty else { return Result(copies: [], replacements: [:], failures: []) }
+    func apply(keepingOriginals: Bool, moveToTrash: (Photo) throws -> URL?) throws -> Result {
+        guard !photos.isEmpty else { return Result(copies: [], replacements: [:], failures: [], moves: []) }
         let manager = FileManager.default
         let existing = try manager.contentsOfDirectory(atPath: folder.path)
         var occupied = Set((existing + knownNames).map(PhotoFilename.key))
@@ -52,6 +53,7 @@ public struct HEICConversion: Sendable {
         var copies: [Photo] = []
         var replacements: [URL: URL] = [:]
         var failures: [String] = []
+        var moves: [PhotoFileMove] = []
         for photo in photos {
             do {
                 var copy = try autoreleasepool {
@@ -66,7 +68,8 @@ public struct HEICConversion: Sendable {
                 if !keepingOriginals {
                     do {
                         try copy.verifyUnchanged()
-                        try moveToTrash(photo)
+                        let target = try moveToTrash(photo)
+                        moves.append(PhotoFileMove(original: photo.id, destination: target))
                         replacements[photo.id] = copy.id
                         copy.copyReview(from: photo)
                     } catch {
@@ -83,7 +86,7 @@ public struct HEICConversion: Sendable {
         } catch {
             failures.append("Не удалось убрать временную папку: \(error.localizedDescription)")
         }
-        return Result(copies: copies, replacements: replacements, failures: failures)
+        return Result(copies: copies, replacements: replacements, failures: failures, moves: moves)
     }
 
     private static func encode(_ photo: Photo, to temporary: URL) throws {

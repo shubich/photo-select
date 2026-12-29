@@ -48,6 +48,7 @@ public struct PhotoResize: Sendable {
         public let copy: Photo
         public let replacedOriginal: Bool
         public let trashFailure: String?
+        public let move: PhotoFileMove?
     }
 
     public let photo: Photo
@@ -97,7 +98,7 @@ public struct PhotoResize: Sendable {
         try apply(options, keepingOriginal: keepingOriginal, moveToTrash: { try $0.moveToTrash() })
     }
 
-    func apply(_ options: Options, keepingOriginal: Bool, moveToTrash: (Photo) throws -> Void) throws -> Result {
+    func apply(_ options: Options, keepingOriginal: Bool, moveToTrash: (Photo) throws -> URL?) throws -> Result {
         guard let size = targetSize(for: options), size != original else { throw ResizeError.invalidSize }
         try photo.verifyUnchanged()
         let source = try Self.open(photo.url)
@@ -159,14 +160,15 @@ public struct PhotoResize: Sendable {
         if !keepingOriginal {
             do {
                 try copy.verifyUnchanged()
-                try moveToTrash(photo)
+                let target = try moveToTrash(photo)
                 copy.copyReview(from: photo)
-                return Result(copy: copy, replacedOriginal: true, trashFailure: nil)
+                return Result(copy: copy, replacedOriginal: true, trashFailure: nil,
+                              move: PhotoFileMove(original: photo.id, destination: target))
             } catch {
-                return Result(copy: copy, replacedOriginal: false, trashFailure: error.localizedDescription)
+                return Result(copy: copy, replacedOriginal: false, trashFailure: error.localizedDescription, move: nil)
             }
         }
-        return Result(copy: copy, replacedOriginal: false, trashFailure: nil)
+        return Result(copy: copy, replacedOriginal: false, trashFailure: nil, move: nil)
     }
 
     private static func resample(_ source: CGImageSource, original: Size, target: Size) throws -> CGImage {
