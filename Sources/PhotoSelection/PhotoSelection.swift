@@ -14,6 +14,7 @@ public struct Photo: Identifiable, Sendable {
     public var name: String { url.lastPathComponent }
     public var keep = false
     public var rating: Int?
+    public var isReviewed = false
     private let stamp: FileStamp
     public var byteCount: UInt64? { stamp.size }
     public var fileVersion: some Hashable { stamp }
@@ -26,8 +27,13 @@ public struct Photo: Identifiable, Sendable {
     private init(url: URL, original: Photo, stamp: FileStamp) {
         self.url = url
         self.stamp = stamp
+        copyReview(from: original)
+    }
+
+    mutating func copyReview(from original: Photo) {
         keep = original.keep
         rating = original.rating
+        isReviewed = original.isReviewed
     }
 
     fileprivate func preservingReview(from previous: Photo?) -> Photo {
@@ -117,8 +123,7 @@ public struct Photo: Identifiable, Sendable {
         try verifyUnchanged()
         _ = try manager.replaceItemAt(url, withItemAt: replacement)
         var updated = try Photo(url: url)
-        updated.keep = keep
-        updated.rating = rating
+        updated.copyReview(from: self)
         return updated
     }
 
@@ -165,14 +170,30 @@ public enum CleanupRule: Equatable, Sendable {
     case unmarked
     case ratedAtMost(Int)
 
-    public func candidates(in photos: [Photo]) -> [Photo] {
+    public func candidates(in photos: [Photo], includingUnreviewed: Bool = false) -> [Photo] {
         photos.filter { photo in
             guard !photo.keep else { return false }
             switch self {
-            case .unmarked: return true
+            case .unmarked: return photo.isReviewed || includingUnreviewed
             case .ratedAtMost(let threshold):
                 return photo.rating.map { $0 >= 1 && $0 <= min(threshold, 5) } ?? false
             }
+        }
+    }
+}
+
+public enum PhotoFilter: Hashable, Sendable {
+    case all, unreviewed, kept, rated, unrated
+    case ratingRange(ClosedRange<Int>)
+
+    public func includes(_ photo: Photo) -> Bool {
+        switch self {
+        case .all: return true
+        case .unreviewed: return !photo.isReviewed
+        case .kept: return photo.keep
+        case .rated: return photo.rating != nil
+        case .unrated: return photo.rating == nil
+        case .ratingRange(let range): return photo.rating.map(range.contains) ?? false
         }
     }
 }

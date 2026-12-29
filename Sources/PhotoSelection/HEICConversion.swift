@@ -58,8 +58,7 @@ public struct HEICConversion: Sendable {
                         try copy.verifyUnchanged()
                         try moveToTrash(photo)
                         replacements[photo.id] = copy.id
-                        copy.keep = photo.keep
-                        copy.rating = photo.rating
+                        copy.copyReview(from: photo)
                     } catch {
                         failures.append("JPEG создан, но оригинал «\(photo.name)» не отправлен в Корзину: \(error.localizedDescription)")
                     }

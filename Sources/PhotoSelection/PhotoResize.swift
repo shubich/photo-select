@@ -160,8 +160,7 @@ public struct PhotoResize: Sendable {
             do {
                 try copy.verifyUnchanged()
                 try moveToTrash(photo)
-                copy.keep = photo.keep
-                copy.rating = photo.rating
+                copy.copyReview(from: photo)
                 return Result(copy: copy, replacedOriginal: true, trashFailure: nil)
             } catch {
                 return Result(copy: copy, replacedOriginal: false, trashFailure: error.localizedDescription)

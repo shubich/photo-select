@@ -15,6 +15,8 @@ struct HEICConversionSheet: View {
                 Text(name).fontWeight(.semibold).lineLimit(1).truncationMode(.middle).help(name)
             } else {
                 Text("Файлов HEIC/HEIF: \(conversion.count)").fontWeight(.semibold)
+                Text("Область: вся открытая папка, независимо от фильтра.")
+                    .foregroundStyle(.secondary)
             }
             Text("Копии .jpg появятся в той же папке. Существующие файлы не будут заменены.")
             Toggle("Оставить оригиналы HEIC/HEIF", isOn: $keepingOriginals)

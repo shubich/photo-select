@@ -13,11 +13,33 @@ final class PhotoSelectionTests: XCTestCase {
             var photos = try paths.map(Photo.init(url:))
             photos[0].keep = true
             photos[0].rating = 1
+            photos[0].isReviewed = true
             photos[1].rating = 2
+            photos[1].isReviewed = true
             photos[2].rating = 3
 
-            XCTAssertEqual(CleanupRule.unmarked.candidates(in: photos).map(\.id), Array(paths.dropFirst()))
+            XCTAssertEqual(CleanupRule.unmarked.candidates(in: photos).map(\.id), [paths[1]])
+            XCTAssertEqual(CleanupRule.unmarked.candidates(in: photos, includingUnreviewed: true).map(\.id),
+                           Array(paths.dropFirst()))
             XCTAssertEqual(CleanupRule.ratedAtMost(2).candidates(in: photos).map(\.id), [paths[1]])
+        }
+    }
+
+    func testSelectionFiltersKeepReviewStatusIndependentOfStarsAndKeepMarks() throws {
+        try withFolder { folder in
+            let paths = try (1...4).map { try makeFile("photo\($0).jpg", in: folder) }
+            var photos = try paths.map(Photo.init(url:))
+            photos[0].isReviewed = true
+            photos[0].keep = true
+            photos[1].rating = 1
+            photos[2].rating = 3
+            photos[3].rating = 5
+
+            XCTAssertEqual(photos.filter(PhotoFilter.unreviewed.includes).map(\.id), Array(paths.dropFirst()))
+            XCTAssertEqual(photos.filter(PhotoFilter.kept.includes).map(\.id), [paths[0]])
+            XCTAssertEqual(photos.filter(PhotoFilter.rated.includes).map(\.id), Array(paths.dropFirst()))
+            XCTAssertEqual(photos.filter(PhotoFilter.unrated.includes).map(\.id), [paths[0]])
+            XCTAssertEqual(photos.filter(PhotoFilter.ratingRange(1...3).includes).map(\.id), [paths[1], paths[2]])
         }
     }
 
@@ -85,6 +107,7 @@ final class PhotoSelectionTests: XCTestCase {
                 var marked = photo
                 marked.keep = true
                 marked.rating = 4
+                marked.isReviewed = true
                 return marked
             }
             try FileManager.default.removeItem(at: removed)
@@ -97,6 +120,7 @@ final class PhotoSelectionTests: XCTestCase {
             XCTAssertEqual(updated.map(\.name), ["photo2.jpg", "photo3.jpg", "photo10.jpg"])
             XCTAssertEqual(updated.map(\.keep), [true, false, false])
             XCTAssertEqual(updated.map(\.rating), [4, nil, nil])
+            XCTAssertEqual(updated.map(\.isReviewed), [true, false, false])
             XCTAssertEqual(updated.first { $0.name == replaced.lastPathComponent }?.byteCount, UInt64(newBytes.count))
         }
     }
@@ -424,6 +448,7 @@ final class PhotoSelectionTests: XCTestCase {
             var photo = try Photo(url: url)
             photo.keep = true
             photo.rating = 4
+            photo.isReviewed = true
             let source = try XCTUnwrap(CGImageSourceCreateWithURL(url as CFURL, nil))
             let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
             let pixels = try XCTUnwrap(image.dataProvider?.data) as Data
@@ -431,6 +456,7 @@ final class PhotoSelectionTests: XCTestCase {
             let rotated = try photo.rotate(.right)
             XCTAssertTrue(rotated.keep)
             XCTAssertEqual(rotated.rating, 4)
+            XCTAssertTrue(rotated.isReviewed)
             XCTAssertNoThrow(try rotated.verifyUnchanged())
             XCTAssertThrowsError(try photo.verifyUnchanged())
             let saved = try XCTUnwrap(CGImageSourceCreateWithURL(url as CFURL, nil))
