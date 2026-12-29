@@ -311,6 +311,30 @@ private struct ContentView: View {
         let title: String
         let cancel: () -> Void
     }
+    private enum StartGoal {
+        case cull, freeSpace
+
+        var title: LocalizedStringKey {
+            switch self {
+            case .cull: "Отобрать лучшие"
+            case .freeSpace: "Освободить место"
+            }
+        }
+
+        var icon: String {
+            switch self {
+            case .cull: "checkmark.circle"
+            case .freeSpace: "externaldrive"
+            }
+        }
+
+        var summary: LocalizedStringKey {
+            switch self {
+            case .cull: "Сравните кадры и отметьте те, что хотите оставить."
+            case .freeSpace: "Найдите дубликаты и проверьте, что можно убрать."
+            }
+        }
+    }
     private enum SidebarSection { case favorites, folder }
     private enum CleanupScope: CaseIterable {
         case folder, currentSection
@@ -339,6 +363,7 @@ private struct ContentView: View {
     @AppStorage(CleanupProtectionSettings.thresholdKey) private var cleanupProtectionThreshold =
         SelectionCleanupChallenge.minimumThreshold
     @State private var folder: URL?
+    @State private var startGoal: StartGoal?
     @State private var photos: [Photo] = []
     @State private var includesSubfolders = false
     @State private var hasSubfolders = false
@@ -728,6 +753,10 @@ private struct ContentView: View {
         HSplitView {
             sidebar.frame(minWidth: 335, idealWidth: 340, maxWidth: 360)
             VStack(spacing: 0) {
+                if let startGoal, !photos.isEmpty {
+                    firstStep(for: startGoal)
+                    Divider()
+                }
                 ZStack {
                     let showOverview = !busy && !showsPreview
                     photoOverview(isVisible: showOverview)
@@ -1664,10 +1693,31 @@ private struct ContentView: View {
                     Text("Отмечайте снимки, которые хотите оставить. Сравнивайте похожие кадры, ставьте оценки и решайте, что убрать.")
                         .foregroundStyle(.secondary)
                 }
-                if paths.isEmpty {
-                    Text("Чтобы начать, откройте папку с фотографиями (⌘O).")
-                        .foregroundStyle(.secondary)
-                } else {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("С чего начнём?")
+                        .font(.title2.weight(.semibold))
+                        .accessibilityAddTraits(.isHeader)
+                    HStack(alignment: .top, spacing: 12) {
+                        startGoalButton(.cull)
+                        startGoalButton(.freeSpace)
+                    }
+                }
+                if let lastPath = paths.first {
+                    let url = URL(fileURLWithPath: lastPath, isDirectory: true)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Button {
+                            openFolder(url)
+                        } label: {
+                            Label("Продолжить последнюю сессию", systemImage: "arrow.counterclockwise")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .help(lastPath)
+                        Text(verbatim: (lastPath as NSString).abbreviatingWithTildeInPath)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
                     VStack(alignment: .leading, spacing: 12) {
                         Text("Недавние папки")
                             .font(.title2.weight(.semibold))
@@ -1685,10 +1735,61 @@ private struct ContentView: View {
                     }
                 }
             }
-            .frame(maxWidth: 480, alignment: .leading)
+            .frame(maxWidth: 560, alignment: .leading)
             .padding(32)
             .frame(maxWidth: .infinity)
         }
+    }
+
+    private func startGoalButton(_ goal: StartGoal) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                chooseFolder(for: goal)
+            } label: {
+                Label(goal.title, systemImage: goal.icon)
+                    .font(.headline)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .buttonStyle(.bordered)
+            .accessibilityHint("Открывает выбор папки с фотографиями")
+            Text(goal.summary)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func firstStep(for goal: StartGoal) -> some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Label(goal.title, systemImage: goal.icon).font(.headline)
+                if safeMode {
+                    Text("В безопасном режиме можно просматривать и оценивать снимки. Для отбора и поиска дубликатов отключите его в настройках.")
+                } else if goal == .cull {
+                    Text(showsPreview
+                         ? "Листайте кадры стрелками. Пробел отмечает снимок, который хотите оставить."
+                         : "Откройте снимок двойным кликом. Нажимайте пробел, чтобы отметить удачные кадры.")
+                } else if photos.count < 2 {
+                    Text("Для поиска дубликатов нужно хотя бы два снимка. Откройте другую папку или включите подпапки, если они есть.")
+                } else {
+                    Text("Начните с точных дубликатов. Файлы не перемещаются без подтверждения.")
+                }
+            }
+            .font(.callout)
+            Spacer()
+            if goal == .freeSpace, !safeMode, photos.count >= 2 {
+                Button("Найти точные дубликаты") { scan(.duplicates) }
+                    .disabled(busy || refreshInProgress)
+            }
+            Button {
+                startGoal = nil
+            } label: {
+                Label("Скрыть подсказку", systemImage: "xmark").labelStyle(.iconOnly)
+            }
+            .help("Скрыть подсказку")
+        }
+        .padding(12)
     }
 
     private func recentFolderRow(_ path: String) -> some View {
@@ -2280,7 +2381,7 @@ private struct ContentView: View {
         restoreFolderView(selection: nil, showsPreview: false)
     }
 
-    private func restoreFolderView(selection: URL?, showsPreview: Bool) {
+    private func restoreFolderView(selection: URL?, showsPreview: Bool, goal: StartGoal? = nil) {
         progressSaveFailed = false
         collapsedEventStacks.removeAll()
         previewDetails = nil
@@ -2293,11 +2394,16 @@ private struct ContentView: View {
         cleanupScope = .folder
         includeUnreviewed = false
         retainedUnreviewedSelection = nil
+        startGoal = goal
         listSelection.select(selection)
         isPreviewOpen = showsPreview
     }
 
     private func openFolder() {
+        chooseFolder(for: nil)
+    }
+
+    private func chooseFolder(for goal: StartGoal?) {
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
@@ -2305,10 +2411,10 @@ private struct ContentView: View {
         panel.prompt = "Открыть"
         panel.directoryURL = folder
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        openFolder(url)
+        openFolder(url, goal: goal)
     }
 
-    private func openFolder(_ url: URL) {
+    private func openFolder(_ url: URL, goal: StartGoal? = nil) {
         guard !busy, url != folder else { return }
         loading = true
         Task {
@@ -2343,7 +2449,7 @@ private struct ContentView: View {
                 collapsedSubfolders.removeAll()
                 recentFolders.record(historyPath)
                 saveRecentFolders()
-                restoreFolderView(selection: restored.selection, showsPreview: restored.showsPreview)
+                restoreFolderView(selection: restored.selection, showsPreview: restored.showsPreview, goal: goal)
             } catch {
                 notice = Notice(title: "Не удалось открыть папку", message: error.localizedDescription)
             }
