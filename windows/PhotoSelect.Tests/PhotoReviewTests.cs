@@ -28,7 +28,7 @@ public sealed class PhotoReviewTests : IDisposable
         Write(otherFolder, "frame.jpg");
         var photo = Assert.Single(PhotoFolder.Read(folder.FullName));
         var store = new ReviewStore(Path.Combine(fixture.FullName, "reviews"));
-        var mark = new PhotoMark(Keep: true, Rating: 4);
+        var mark = new PhotoMark(Keep: true, Rating: 4, Reviewed: true);
 
         store.Open(folder.FullName).Save(photo, mark);
 
@@ -40,6 +40,22 @@ public sealed class PhotoReviewTests : IDisposable
 
         store.Open(folder.FullName).Save(photo, default);
         Assert.Equal(default(PhotoMark), store.Open(folder.FullName).Get(photo));
+    }
+
+    [Fact]
+    public void ExistingRatingsLoadAsUnreviewedUntilThePreviewWasShown()
+    {
+        var folder = fixture.CreateSubdirectory("photos");
+        var data = fixture.CreateSubdirectory("reviews");
+        Write(folder, "frame.jpg");
+        var photo = Assert.Single(PhotoFolder.Read(folder.FullName));
+        var store = new ReviewStore(data.FullName);
+        var mark = new PhotoMark(Keep: true, Rating: 3);
+        store.Open(folder.FullName).Save(photo, mark);
+        var path = Assert.Single(data.GetFiles()).FullName;
+        File.WriteAllText(path, File.ReadAllText(path).Replace(",\"Reviewed\":false", ""));
+
+        Assert.Equal(mark, store.Open(folder.FullName).Get(photo));
     }
 
     [Fact]

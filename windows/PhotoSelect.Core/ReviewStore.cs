@@ -4,7 +4,7 @@ using System.Text.Json;
 
 namespace PhotoSelect.Core;
 
-public readonly record struct PhotoMark(bool Keep, int Rating);
+public readonly record struct PhotoMark(bool Keep, int Rating, bool Reviewed = false);
 
 public sealed class ReviewStore(string directory)
 {

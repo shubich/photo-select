@@ -6,7 +6,11 @@ namespace PhotoSelect.App;
 
 internal static class PreviewImage
 {
-    public static BitmapSource Read(string path)
+    public static bool IsReadError(Exception error) =>
+        error is IOException or UnauthorizedAccessException or ArgumentException or FormatException
+            or NotSupportedException or System.Runtime.InteropServices.COMException;
+
+    public static BitmapSource Read(string path, int maxEdge = 2000)
     {
         using var stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
         var decoder = BitmapDecoder.Create(stream, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None);
@@ -14,7 +18,7 @@ internal static class PreviewImage
             throw new FileFormatException("В файле нет изображения.");
         var frame = decoder.Frames[0];
         var wide = frame.PixelWidth >= frame.PixelHeight;
-        var size = Math.Min(2000, Math.Max(frame.PixelWidth, frame.PixelHeight));
+        var size = Math.Min(maxEdge, Math.Max(frame.PixelWidth, frame.PixelHeight));
         var orientation = OrientationOf(decoder, frame);
         stream.Position = 0;
 

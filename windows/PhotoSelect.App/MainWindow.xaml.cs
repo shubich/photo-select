@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Threading;
 using Microsoft.Win32;
 using PhotoSelect.Core;
 
@@ -18,6 +19,10 @@ public partial class MainWindow : Window
     private FolderReview? review;
     private string? folder;
     private CancellationTokenSource? previewLoad;
+    private PhotoRow[] rows = [];
+    private PhotoRow[][] gridRows = [];
+    private int gridColumns = 1;
+    private PhotoRow? selectedRow;
 
     public MainWindow() => InitializeComponent();
 
@@ -37,11 +42,9 @@ public partial class MainWindow : Window
             var (files, saved) = await Task.Run(() => (PhotoFolder.Read(path), store.Open(path)));
             folder = FolderPath.Text = path;
             review = saved;
-            Photos.ItemsSource = files.Select(file => new PhotoRow(file, saved.Get(file))).ToArray();
-            Photos.SelectedIndex = files.Length == 0 ? -1 : 0;
-            if (files.Length == 0)
-                PreviewMessage.Text = "В папке нет снимков поддерживаемых форматов.";
-            Status.Text = $"Снимков: {files.Length} · ←/→ листать · пробел — оставить · 1–5 — оценка · 0 — снять";
+            SetPreview(false);
+            ShowRows(files.Select(file => new PhotoRow(file, saved.Get(file))).ToArray());
+            Status.Text = $"Снимков: {files.Length} · Enter — превью · Esc — сетка · пробел — оставить · 1–5 — оценка";
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
         {
@@ -50,21 +53,106 @@ public partial class MainWindow : Window
         finally
         {
             OpenFolderButton.IsEnabled = Browser.IsEnabled = true;
+            if (selectedRow is not null)
+                Photos.Focus();
         }
     }
 
-    private async void SelectPhoto(object sender, SelectionChangedEventArgs e)
+    private void ShowRows(PhotoRow[] photos, string? selectPath = null)
+    {
+        rows = photos;
+        Photos.ItemsSource = rows;
+        RebuildGrid();
+        var index = Array.FindIndex(rows, row => row.File.Path == selectPath);
+        Photos.SelectedIndex = index >= 0 ? index : rows.Length == 0 ? -1 : 0;
+        GridMessage.Text = "В папке нет снимков поддерживаемых форматов.";
+        GridMessage.Visibility = rows.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void SelectPhoto(object sender, SelectionChangedEventArgs e)
+    {
+        if (selectedRow is not null)
+            selectedRow.IsSelected = false;
+        var row = Photos.SelectedItem as PhotoRow;
+        selectedRow = row;
+        ReviewControls.IsEnabled = ToggleViewButton.IsEnabled = row is not null;
+        PhotoTitle.Text = row?.File.Name ?? "";
+        if (row is not null)
+        {
+            row.IsSelected = true;
+            UpdateControls(row);
+            ScrollGridToSelection();
+        }
+        RefreshPreview();
+    }
+
+    private void ResizeGrid(object sender, SizeChangedEventArgs e)
+    {
+        var columns = Math.Max(1, (int)((e.NewSize.Width - SystemParameters.VerticalScrollBarWidth - 6) / 148));
+        if (columns == gridColumns)
+            return;
+        gridColumns = columns;
+        RebuildGrid();
+        ScrollGridToSelection();
+    }
+
+    private void RebuildGrid()
+    {
+        gridRows = rows.Chunk(gridColumns).ToArray();
+        PhotoGrid.ItemsSource = gridRows;
+    }
+
+    private void ScrollGridToSelection()
+    {
+        var index = Photos.SelectedIndex;
+        if (PhotoGrid.Visibility == Visibility.Visible && index >= 0 && index / gridColumns < gridRows.Length)
+            PhotoGrid.ScrollIntoView(gridRows[index / gridColumns]);
+    }
+
+    private void SelectTile(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: PhotoRow row })
+            SelectRow(row);
+    }
+
+    private void OpenTile(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ChangedButton != MouseButton.Left || sender is not FrameworkElement { DataContext: PhotoRow row })
+            return;
+        SelectRow(row);
+        SetPreview(true);
+        e.Handled = true;
+    }
+
+    private void SelectRow(PhotoRow row)
+    {
+        Photos.SelectedItem = row;
+        Photos.ScrollIntoView(row);
+    }
+
+    private void ToggleView(object sender, RoutedEventArgs e) =>
+        SetPreview(PreviewPane.Visibility != Visibility.Visible);
+
+    private void SetPreview(bool visible)
+    {
+        PreviewPane.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        PhotoGrid.Visibility = visible ? Visibility.Collapsed : Visibility.Visible;
+        ToggleViewButton.Content = visible ? "К миниатюрам" : "Открыть превью";
+        RefreshPreview();
+        if (!visible)
+            ScrollGridToSelection();
+        Photos.Focus();
+    }
+
+    private async void RefreshPreview()
     {
         previewLoad?.Cancel();
         Preview.Source = null;
-        var row = Photos.SelectedItem as PhotoRow;
-        ReviewControls.IsEnabled = row is not null;
-        PhotoTitle.Text = row?.File.Name ?? "";
+        var row = PreviewPane.Visibility == Visibility.Visible ? selectedRow : null;
         PreviewMessage.Text = row is null ? "" : "Открываем снимок…";
         if (row is null)
             return;
 
-        UpdateControls(row);
         using var request = new CancellationTokenSource();
         previewLoad = request;
         try
@@ -76,6 +164,11 @@ public partial class MainWindow : Window
                 request.Token.ThrowIfCancellationRequested();
                 Preview.Source = image;
                 PreviewMessage.Text = "";
+                _ = Dispatcher.InvokeAsync(() =>
+                {
+                    if (Preview.IsVisible && Preview.Source == image && selectedRow == row && !row.Mark.Reviewed)
+                        SaveMark(row, row.Mark with { Reviewed = true }, automatic: true);
+                }, DispatcherPriority.Background);
             }
             finally
             {
@@ -85,8 +178,7 @@ public partial class MainWindow : Window
         catch (OperationCanceledException) when (request.IsCancellationRequested)
         {
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or
-                                      FormatException or NotSupportedException or System.Runtime.InteropServices.COMException)
+        catch (Exception error) when (PreviewImage.IsReadError(error))
         {
             if (!request.IsCancellationRequested)
                 PreviewMessage.Text = $"Не удалось показать «{row.File.Name}».\n{error.Message}";
@@ -113,7 +205,15 @@ public partial class MainWindow : Window
         {
             case Key.Left: Step(-1); break;
             case Key.Right: Step(1); break;
-            case Key.Space when Keyboard.FocusedElement is not Button:
+            case Key.Up when PhotoGrid.IsVisible: Step(-gridColumns); break;
+            case Key.Down when PhotoGrid.IsVisible: Step(gridColumns); break;
+            case Key.Enter when Keyboard.FocusedElement is not Button { DataContext: not PhotoRow }:
+                if (!e.IsRepeat && !PreviewPane.IsVisible) SetPreview(true);
+                break;
+            case Key.Escape when PreviewPane.IsVisible:
+                SetPreview(false);
+                break;
+            case Key.Space when Keyboard.FocusedElement is not Button { DataContext: not PhotoRow }:
                 if (!e.IsRepeat) ToggleKeep();
                 break;
             case >= Key.D0 and <= Key.D5:
@@ -153,7 +253,13 @@ public partial class MainWindow : Window
     {
         if (review is null || Photos.SelectedItem is not PhotoRow row)
             return;
-        var mark = change(row.Mark);
+        SaveMark(row, change(row.Mark));
+    }
+
+    private void SaveMark(PhotoRow row, PhotoMark mark, bool automatic = false)
+    {
+        if (review is null)
+            return;
         try
         {
             review.Save(row.File, mark);
@@ -162,8 +268,11 @@ public partial class MainWindow : Window
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            MessageBox.Show(this, $"Не удалось сохранить отметку: {error.Message}", "Фотоотбор",
-                MessageBoxButton.OK, MessageBoxImage.Error);
+            var message = $"Не удалось сохранить отметку: {error.Message}";
+            if (automatic)
+                Status.Text = message;
+            else
+                MessageBox.Show(this, message, "Фотоотбор", MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
 
@@ -176,6 +285,7 @@ public partial class MainWindow : Window
     private sealed class PhotoRow(PhotoFile file, PhotoMark mark) : INotifyPropertyChanged
     {
         private PhotoMark current = mark;
+        private bool selected;
         public PhotoFile File { get; } = file;
         public PhotoMark Mark
         {
@@ -186,7 +296,17 @@ public partial class MainWindow : Window
                 PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Badge)));
             }
         }
-        public string Badge => (Mark.Keep ? "✓ " : "") + (Mark.Rating == 0 ? "" : $"{Mark.Rating} ★");
+        public bool IsSelected
+        {
+            get => selected;
+            set
+            {
+                selected = value;
+                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsSelected)));
+            }
+        }
+        public string Badge =>
+            (Mark.Keep ? "✓ " : "") + (Mark.Rating == 0 ? "" : $"{Mark.Rating} ★ ") + (Mark.Reviewed ? "" : "•");
         public event PropertyChangedEventHandler? PropertyChanged;
     }
 }

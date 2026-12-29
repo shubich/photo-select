@@ -1,6 +1,7 @@
 <Window x:Class="PhotoSelect.App.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:PhotoSelect.App"
         Title="Фотоотбор" Width="1120" Height="760" MinWidth="720" MinHeight="480"
         PreviewKeyDown="HandleKey">
     <Window.Resources>
@@ -40,9 +41,13 @@
                 </ListBox.ItemTemplate>
             </ListBox>
             <DockPanel Grid.Column="1" Margin="12,0,0,0">
-                <TextBlock x:Name="PhotoTitle" DockPanel.Dock="Top" FontWeight="SemiBold"
-                           TextTrimming="CharacterEllipsis" Margin="0,0,0,8"
-                           ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
+                <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+                    <Button x:Name="ToggleViewButton" DockPanel.Dock="Left" Click="ToggleView" IsEnabled="False">
+                        Открыть превью
+                    </Button>
+                    <TextBlock x:Name="PhotoTitle" VerticalAlignment="Center" FontWeight="SemiBold"
+                               TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
+                </DockPanel>
                 <WrapPanel x:Name="ReviewControls" DockPanel.Dock="Bottom" Margin="0,10,0,0" IsEnabled="False">
                     <Button Click="Previous" AutomationProperties.Name="Предыдущий кадр">←</Button>
                     <Button Click="Next" AutomationProperties.Name="Следующий кадр">→</Button>
@@ -55,14 +60,64 @@
                     <Button Tag="5" Click="SetRating">5</Button>
                     <Button Tag="0" Click="SetRating">Снять оценку</Button>
                 </WrapPanel>
-                <Border Background="#202020">
-                    <Grid>
-                        <Image x:Name="Preview" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality" />
-                        <TextBlock x:Name="PreviewMessage" Text="Откройте папку, чтобы начать отбор."
-                                   Foreground="White" TextWrapping="Wrap" TextAlignment="Center"
-                                   VerticalAlignment="Center" HorizontalAlignment="Center" Margin="16" />
-                    </Grid>
-                </Border>
+                <Grid>
+                    <ListBox x:Name="PhotoGrid" AutomationProperties.Name="Сетка снимков"
+                             SizeChanged="ResizeGrid" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                             ScrollViewer.VerticalScrollBarVisibility="Visible" VirtualizingPanel.VirtualizationMode="Recycling">
+                        <ListBox.ItemContainerStyle>
+                            <Style TargetType="ListBoxItem">
+                                <Setter Property="Focusable" Value="False" />
+                                <Setter Property="Template">
+                                    <Setter.Value>
+                                        <ControlTemplate TargetType="ListBoxItem"><ContentPresenter /></ControlTemplate>
+                                    </Setter.Value>
+                                </Setter>
+                            </Style>
+                        </ListBox.ItemContainerStyle>
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <ItemsControl ItemsSource="{Binding}">
+                                    <ItemsControl.ItemsPanel>
+                                        <ItemsPanelTemplate><StackPanel Orientation="Horizontal" /></ItemsPanelTemplate>
+                                    </ItemsControl.ItemsPanel>
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Button Width="142" Margin="3" Padding="5" Click="SelectTile"
+                                                    PreviewMouseDoubleClick="OpenTile" ToolTip="{Binding File.Name}"
+                                                    AutomationProperties.Name="{Binding File.Name}">
+                                                <Button.Style>
+                                                    <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding IsSelected}" Value="True">
+                                                                <Setter Property="BorderBrush" Value="{DynamicResource {x:Static SystemColors.HighlightBrushKey}}" />
+                                                                <Setter Property="BorderThickness" Value="2" />
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </Button.Style>
+                                                <StackPanel Width="120">
+                                                    <local:PhotoThumbnail PhotoPath="{Binding File.Path}" Height="86" Stretch="Uniform" />
+                                                    <TextBlock Text="{Binding File.Name}" TextTrimming="CharacterEllipsis" />
+                                                    <TextBlock Text="{Binding Badge}" MinHeight="16" />
+                                                </StackPanel>
+                                            </Button>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                    <TextBlock x:Name="GridMessage" Text="Откройте папку, чтобы начать отбор."
+                               IsHitTestVisible="False" Margin="12" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    <Border x:Name="PreviewPane" Background="#202020" Visibility="Collapsed">
+                        <Grid>
+                            <Image x:Name="Preview" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality" />
+                            <TextBlock x:Name="PreviewMessage"
+                                       Foreground="White" TextWrapping="Wrap" TextAlignment="Center"
+                                       VerticalAlignment="Center" HorizontalAlignment="Center" Margin="16" />
+                        </Grid>
+                    </Border>
+                </Grid>
             </DockPanel>
         </Grid>
     </DockPanel>
