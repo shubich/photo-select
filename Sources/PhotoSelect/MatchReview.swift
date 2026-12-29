@@ -23,6 +23,8 @@ struct MatchReview: View {
         content.interactiveDismissDisabled(cleaningGroup)
     }
 
+    private var showsSummary: Bool { groupIndex == result.groups.count }
+
     @ViewBuilder private var content: some View {
         if cleaningGroup {
             ProgressView("Перемещаем снимки группы…")
@@ -48,21 +50,19 @@ struct MatchReview: View {
                     }
                     .foregroundStyle(.secondary)
                 }
-                if result.groups.isEmpty || groupIndex == result.groups.count {
+                if showsSummary {
                     Text(result.groups.isEmpty ? "Совпадений среди проверенных фото не найдено."
                          : "Группы просмотрены. Перемещено: \(movedSummary.count) · \(movedSummary.sizeDescription).")
                         .foregroundStyle(.secondary)
-                    Spacer()
-                    HStack {
-                        Spacer()
-                        Button("Закрыть", action: onClose).keyboardShortcut(.cancelAction)
-                    }
+                    Button("Закрыть", action: onClose)
+                        .keyboardShortcut(.cancelAction)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
                 } else {
                     groupContent(partiallyCleanedGroup ?? result.groups[groupIndex], id: result.groups[groupIndex].id)
                 }
             }
             .padding(20)
-            .frame(width: 760, height: 550)
+            .frame(width: showsSummary ? 460 : 760, height: showsSummary ? nil : 550)
         }
     }
 
