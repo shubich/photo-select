@@ -136,7 +136,8 @@ private struct PhotoInfoSnapshot: Sendable {
         let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
         var file = [Field(name: "Путь", value: url.path)]
         if let size = attributes[.size] as? NSNumber {
-            file.append(Field(name: "Размер", value: "\(size.uint64Value.formatted()) байт"))
+            file.append(Field(name: "Размер",
+                              value: PhotoStorageSummary.formattedSize(bytes: Decimal(size.uint64Value))))
         }
         for (key, label) in [(FileAttributeKey.creationDate, "Файл создан"), (.modificationDate, "Файл изменён")] {
             if let date = attributes[key] as? Date {

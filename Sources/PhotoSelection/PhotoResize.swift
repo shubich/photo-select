@@ -99,6 +99,22 @@ public struct PhotoResize: Sendable {
     }
 
     func apply(_ options: Options, keepingOriginal: Bool, moveToTrash: (Photo) throws -> URL?) throws -> Result {
+        var copy = try makeCopy(options, requiresSavings: !keepingOriginal)
+        if !keepingOriginal {
+            do {
+                try copy.verifyUnchanged()
+                let target = try moveToTrash(photo)
+                copy.copyReview(from: photo)
+                return Result(copy: copy, replacedOriginal: true, trashFailure: nil,
+                              move: PhotoFileMove(original: photo.id, destination: target))
+            } catch {
+                return Result(copy: copy, replacedOriginal: false, trashFailure: error.localizedDescription, move: nil)
+            }
+        }
+        return Result(copy: copy, replacedOriginal: false, trashFailure: nil, move: nil)
+    }
+
+    func makeCopy(_ options: Options, requiresSavings: Bool = false) throws -> Photo {
         guard let size = targetSize(for: options), size != original else { throw ResizeError.invalidSize }
         try photo.verifyUnchanged()
         let source = try Self.open(photo.url)
@@ -146,7 +162,7 @@ public struct PhotoResize: Sendable {
             throw ResizeError.verificationFailed
         }
         try photo.verifyUnchanged()
-        if options.requiresSavings || !keepingOriginal {
+        if options.requiresSavings || requiresSavings {
             let encoded = try Photo(url: temporary)
             guard let before = photo.byteCount, let after = encoded.byteCount, after < before else {
                 throw ResizeError.noSavings
@@ -154,21 +170,28 @@ public struct PhotoResize: Sendable {
         }
         var occupied = Set(try manager.contentsOfDirectory(atPath: folder.path).map(PhotoFilename.key))
         let stem = "\(photo.url.deletingPathExtension().lastPathComponent)_\(size.width)x\(size.height)"
-        var copy = try PhotoFilename.publishCopy(temporary, in: folder, stem: stem,
-                                                  extensionSuffix: ".\(fileExtension)",
-                                                  occupied: &occupied, manager: manager)
-        if !keepingOriginal {
-            do {
-                try copy.verifyUnchanged()
-                let target = try moveToTrash(photo)
-                copy.copyReview(from: photo)
-                return Result(copy: copy, replacedOriginal: true, trashFailure: nil,
-                              move: PhotoFileMove(original: photo.id, destination: target))
-            } catch {
-                return Result(copy: copy, replacedOriginal: false, trashFailure: error.localizedDescription, move: nil)
-            }
+        return try PhotoFilename.publishCopy(temporary, in: folder, stem: stem,
+                                              extensionSuffix: ".\(fileExtension)",
+                                              occupied: &occupied, manager: manager)
+    }
+
+    package static func comparisonImages(original: Photo, copy: Photo) throws -> (before: CGImage, after: CGImage) {
+        try Task.checkCancellation()
+        try original.verifyUnchanged()
+        try copy.verifyUnchanged()
+        let source = try open(original.url)
+        let output = try open(copy.url)
+        let before = try resample(source.image, original: source.size, target: output.size)
+        try Task.checkCancellation()
+        guard let after = CGImageSourceCreateImageAtIndex(output.image, 0,
+                  [kCGImageSourceShouldCacheImmediately: true] as CFDictionary),
+              after.width == output.size.width, after.height == output.size.height,
+              CGImageSourceGetStatusAtIndex(output.image, 0) == .statusComplete else {
+            throw ResizeError.unreadable
         }
-        return Result(copy: copy, replacedOriginal: false, trashFailure: nil, move: nil)
+        try original.verifyUnchanged()
+        try copy.verifyUnchanged()
+        return (before, after)
     }
 
     private static func resample(_ source: CGImageSource, original: Size, target: Size) throws -> CGImage {

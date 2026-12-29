@@ -41,9 +41,17 @@ public struct PhotoCopies: Sendable {
         var result = Self()
         for photo in photos {
             result.addCopy(of: photo) {
-                try PhotoResize(photo: photo).apply(.preset(preset)).copy
+                try PhotoResize(photo: photo).makeCopy(.preset(preset))
             }
         }
+        return result
+    }
+
+    package static func resize(_ resize: PhotoResize, using options: PhotoResize.Options,
+                               requiresSavings: Bool) throws -> Self {
+        var result = Self()
+        result.copies = [try resize.makeCopy(options, requiresSavings: requiresSavings)]
+        result.sources = [resize.photo]
         return result
     }
 

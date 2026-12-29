@@ -301,7 +301,7 @@ private struct ContentView: View {
     @State private var restoringFiles = false
     @State private var converting = false
     @State private var resizing = false
-    @State private var pendingCompression: (photos: [Photo], preset: PhotoResize.Preset, keepingOriginals: Bool)?
+    @State private var pendingResize: PendingResize?
     @State private var exporting = false
     @State private var scanActivity: ScanActivity?
     @State private var refreshInProgress = false
@@ -438,7 +438,7 @@ private struct ContentView: View {
                 return false
             }
         })
-        .sheet(item: $reviewSheet, onDismiss: startPendingCompression) { sheet in
+        .sheet(item: $reviewSheet, onDismiss: startPendingResize) { sheet in
             switch sheet {
             case .cleanup(let plan, let challenge):
                 CleanupSheet(plan: plan, destination: removalDestination, favoritePaths: favoritePaths,
@@ -465,15 +465,19 @@ private struct ContentView: View {
                                     onCancel: { reviewSheet = nil })
             case .resize(let resize):
                 PhotoResizeSheet(resize: resize,
-                                 onConfirm: { confirmResize(resize, options: $0, keepingOriginal: $1) },
+                                 onConfirm: { queueResize(.single(resize, $0, keepingOriginal: $1)) },
                                  onCancel: { reviewSheet = nil })
             case .compress(let photos, let scope):
                 PhotoCompressionSheet(photos: photos, scope: scope, onConfirm: { preset, targets, keepingOriginals in
-                    reviewSheet = nil
-                    guard beginFileWrite() else { return }
-                    pendingCompression = (targets, preset, keepingOriginals)
-                    resizing = true
+                    queueResize(.batch(targets, preset, keepingOriginals: keepingOriginals))
                 }, onCancel: { reviewSheet = nil })
+            case .resizeComparison(let result, let summary, let keepingOriginals, let singleResize):
+                PhotoResizeComparison(title: singleResize ? "До / после изменения разрешения" : "До / после сжатия",
+                                      result: result, summary: summary, onClose: { reviewSheet = nil },
+                                      onReviewRemoval: keepingOriginals || safeMode ? nil : {
+                    guard !safeMode else { return }
+                    reviewSheet = .cleanup(CleanupPlan(replacing: result, summary: summary, singlePhoto: singleResize))
+                })
             }
             }
             .onChange(of: safeMode) { enabled in
@@ -482,7 +486,8 @@ private struct ContentView: View {
                 confirmingKeepReset = false
                 if filter == .kept { setFilter(.all) }
                 switch reviewSheet {
-                case .cleanup, .matches, .integrity, .rename, .convert, .resize, .compress: reviewSheet = nil
+                case .cleanup, .matches, .integrity, .rename, .convert, .resize, .compress, .resizeComparison:
+                    reviewSheet = nil
                 default: break
                 }
             }
@@ -1206,31 +1211,42 @@ private struct ContentView: View {
         }
     }
 
-    @ViewBuilder private var recentFolderOverview: some View {
+    private var folderStartScreen: some View {
         let paths = recentFolders.paths
         let defaultCount = 5
-        if paths.isEmpty {
-            Text("Откройте папку с фотографиями")
-                .foregroundStyle(.secondary)
-        } else {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("Недавние папки").font(.title2.weight(.semibold))
-                    VStack(alignment: .leading, spacing: 0) {
-                        ForEach(paths.prefix(showsAllRecentFolders ? paths.count : defaultCount), id: \.self) { path in
-                            recentFolderRow(path)
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 24) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Фотоотбор")
+                        .font(.largeTitle.weight(.semibold))
+                        .accessibilityAddTraits(.isHeader)
+                    Text("Отмечайте снимки, которые хотите оставить. Сравнивайте похожие кадры, ставьте оценки и решайте, что убрать.")
+                        .foregroundStyle(.secondary)
+                }
+                if paths.isEmpty {
+                    Text("Чтобы начать, откройте папку с фотографиями (⌘O).")
+                        .foregroundStyle(.secondary)
+                } else {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("Недавние папки")
+                            .font(.title2.weight(.semibold))
+                            .accessibilityAddTraits(.isHeader)
+                        VStack(alignment: .leading, spacing: 0) {
+                            ForEach(paths.prefix(showsAllRecentFolders ? paths.count : defaultCount), id: \.self) { path in
+                                recentFolderRow(path)
+                            }
                         }
-                    }
-                    if paths.count > defaultCount {
-                        Button(showsAllRecentFolders ? "Показать меньше" : "Показать ещё") {
-                            showsAllRecentFolders.toggle()
+                        if paths.count > defaultCount {
+                            Button(showsAllRecentFolders ? "Показать меньше" : "Показать ещё") {
+                                showsAllRecentFolders.toggle()
+                            }
                         }
                     }
                 }
-                .frame(maxWidth: 480, alignment: .leading)
-                .padding(32)
-                .frame(maxWidth: .infinity)
             }
+            .frame(maxWidth: 480, alignment: .leading)
+            .padding(32)
+            .frame(maxWidth: .infinity)
         }
     }
 
@@ -1296,7 +1312,7 @@ private struct ContentView: View {
     @ViewBuilder private func photoOverview(isVisible: Bool) -> some View {
         let entries = browsePhotos
         if folder == nil {
-            recentFolderOverview
+            folderStartScreen
         } else if photos.isEmpty {
             Text("В папке нет фотографий").foregroundStyle(.secondary)
         } else if sidebarSection == .favorites && entries.isEmpty {
@@ -1584,11 +1600,8 @@ private struct ContentView: View {
                 Text(date).lineLimit(1).help("Дата съёмки: \(date)")
             }
             if let bytes = photo.byteCount {
-                let megabytes = Double(bytes) / 1_000_000
-                let amount = max(megabytes, bytes > 0 ? 0.01 : 0)
-                    .formatted(.number.precision(.fractionLength(0...2)))
                 Divider().frame(height: 16)
-                Text(bytes > 0 && megabytes < 0.01 ? "< \(amount) МБ" : "\(amount) МБ")
+                Text(PhotoStorageSummary.formattedSize(bytes: Decimal(bytes)))
                     .fixedSize()
             }
             if let resolution = metadata?.resolution {
@@ -2069,28 +2082,38 @@ private struct ContentView: View {
         }
     }
 
-    private func startPendingCompression() {
-        guard let request = pendingCompression else { return }
-        pendingCompression = nil
+    private func queueResize(_ request: PendingResize) {
+        reviewSheet = nil
+        guard beginFileWrite() else { return }
+        pendingResize = request
+        resizing = true
+    }
+
+    private func startPendingResize() {
+        guard let request = pendingResize else { return }
+        pendingResize = nil
         Task {
             defer { resizing = false; fileWriteInProgress = false }
-            let result = await Task.detached(priority: .userInitiated) {
-                PhotoCopies.compress(request.photos, using: request.preset)
-            }.value
-            photos.append(contentsOf: result.copies)
-            photos.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-            var summary = "Создано уменьшенных копий: \(result.copies.count). Оригиналы сохранены."
-            if !result.copies.isEmpty {
-                let before = PhotoStorageSummary(photos: result.sources).sizeDescription
-                let after = PhotoStorageSummary(photos: result.copies).sizeDescription
-                summary += "\nРазмер этих файлов: \(before) → \(after)."
-                if !request.keepingOriginals {
-                    reviewSheet = .cleanup(CleanupPlan(compression: result, summary: summary))
+            switch request {
+            case .single(let resize, let options, let keepingOriginal):
+                await createResizedCopy(resize, options: options, keepingOriginal: keepingOriginal)
+            case .batch(let targets, let preset, let keepingOriginals):
+                let result = await Task.detached(priority: .userInitiated) {
+                    PhotoCopies.compress(targets, using: preset)
+                }.value
+                photos.append(contentsOf: result.copies)
+                photos.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+                let summary = "Создано уменьшенных копий: \(result.copies.count). Оригиналы сохранены."
+                guard !result.copies.isEmpty else {
+                    reportBatch(summary: summary, failures: result.failures, successTitle: "Сжатие завершено",
+                                failureTitle: "Не все фото удалось сжать")
                     return
                 }
+                let before = PhotoStorageSummary(photos: result.sources).sizeDescription
+                let after = PhotoStorageSummary(photos: result.copies).sizeDescription
+                reviewSheet = .resizeComparison(result, summary: "\(summary)\nРазмер этих файлов: \(before) → \(after).",
+                                                keepingOriginals: keepingOriginals, singleResize: false)
             }
-            reportBatch(summary: summary, failures: result.failures, successTitle: "Сжатие завершено",
-                        failureTitle: "Не все фото удалось сжать")
         }
     }
 
@@ -2101,46 +2124,27 @@ private struct ContentView: View {
         } review: { .resize($0) }
     }
 
-    private func confirmResize(_ resize: PhotoResize, options: PhotoResize.Options, keepingOriginal: Bool) {
-        reviewSheet = nil
-        guard beginFileWrite() else { return }
-        resizing = true
-        Task {
-            defer { resizing = false; fileWriteInProgress = false }
-            do {
-                let previousIndex = browseSelectionIndex
-                let result = try await Task.detached(priority: .userInitiated) {
-                    try resize.apply(options, keepingOriginal: keepingOriginal)
-                }.value
-                let copy = result.copy
-                if result.replacedOriginal { photos.removeAll { $0.id == resize.photo.id } }
-                photos.append(copy)
-                photos.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-                if result.replacedOriginal {
-                    remapFavoritesAndSelection([resize.photo.id: copy.id])
-                } else if sidebarSection == .folder && filter.includes(copy) {
-                    listSelection.select(copy.id)
-                }
-                restoreBrowseSelection(at: previousIndex)
-
-                var details = copy.name
-                if let before = resize.photo.byteCount, let after = copy.byteCount {
-                    let originalSize = Int64(clamping: before).formatted(.byteCount(style: .file))
-                    let copySize = Int64(clamping: after).formatted(.byteCount(style: .file))
-                    details += "\nРазмер файла: \(originalSize) → \(copySize)."
-                }
-                if result.replacedOriginal {
-                    details += "\nОригинал в Корзине. Место освободится после её очистки."
-                    if let move = result.move {
-                        details += recordMoves([move], operation: .trash).journalSuffix
-                    }
-                } else if let failure = result.trashFailure {
-                    details += "\nНе удалось отправить оригинал в Корзину: \(failure)"
-                }
-                notice = Notice(title: "Копия сохранена", message: details)
-            } catch {
-                notice = Notice(title: "Не удалось изменить разрешение", message: error.localizedDescription)
+    private func createResizedCopy(_ resize: PhotoResize, options: PhotoResize.Options, keepingOriginal: Bool) async {
+        do {
+            let previousIndex = browseSelectionIndex
+            let result = try await Task.detached(priority: .userInitiated) {
+                try PhotoCopies.resize(resize, using: options, requiresSavings: !keepingOriginal)
+            }.value
+            photos.append(contentsOf: result.copies)
+            photos.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            if keepingOriginal, sidebarSection == .folder, let copy = result.copies.first, filter.includes(copy) {
+                listSelection.select(copy.id)
             }
+            restoreBrowseSelection(at: previousIndex)
+
+            var summary = "Копия сохранена рядом с оригиналом."
+            if let target = resize.targetSize(for: options) {
+                let original = resize.original
+                summary += "\nРазрешение: \(original.width) × \(original.height) → \(target.width) × \(target.height) пикселей."
+            }
+            reviewSheet = .resizeComparison(result, summary: summary, keepingOriginals: keepingOriginal, singleResize: true)
+        } catch {
+            notice = Notice(title: "Не удалось изменить разрешение", message: error.localizedDescription)
         }
     }
 
@@ -2216,7 +2220,7 @@ private struct ContentView: View {
                                    summary: PhotoStorageSummary(photos: plan.photos, including: moved),
                                    destination: destination, journalWarning: warning)
         let previousIndex = listSelection.ids.count <= 1 ? browseSelectionIndex : nil
-        if plan.compressionFailures != nil {
+        if plan.replacementFailures != nil {
             let replacements = plan.batches.compactMap { batch -> (original: URL, copy: URL)? in
                 guard let original = batch.photos.first, result.moved.contains(original.id),
                       let copy = batch.retained.first else { return nil }
@@ -2238,6 +2242,11 @@ private struct ContentView: View {
     }
 }
 
+private enum PendingResize {
+    case single(PhotoResize, PhotoResize.Options, keepingOriginal: Bool)
+    case batch([Photo], PhotoResize.Preset, keepingOriginals: Bool)
+}
+
 private enum ReviewSheet: Identifiable {
     case cleanup(CleanupPlan, challenge: SelectionCleanupChallenge? = nil)
     case matches(MatchKind, MatchResult)
@@ -2248,6 +2257,7 @@ private enum ReviewSheet: Identifiable {
     case convert(HEICConversion)
     case resize(PhotoResize)
     case compress([Photo], scope: PhotoCompressionSheet.Scope)
+    case resizeComparison(PhotoCopies, summary: String, keepingOriginals: Bool, singleResize: Bool)
 
     var id: String {
         switch self {
@@ -2260,6 +2270,7 @@ private enum ReviewSheet: Identifiable {
         case .convert: return "convert"
         case .resize: return "resize"
         case .compress: return "compress"
+        case .resizeComparison: return "resizeComparison"
         }
     }
 }
@@ -2268,7 +2279,7 @@ struct CleanupPlan: Sendable {
     private(set) var batches: [TrashBatch]
     let explanation: String
     private(set) var isSinglePhoto = false
-    private(set) var compressionFailures: [String]?
+    private(set) var replacementFailures: [String]?
     var photos: [Photo] { batches.flatMap(\.photos) }
 
     func excludingFavorites(_ paths: Set<String>) -> Self {
@@ -2307,9 +2318,10 @@ struct CleanupPlan: Sendable {
             : "Будут перемещены только выбранные фото."
     }
 
-    init(compression: PhotoCopies, summary: String) {
-        batches = compression.replacementBatches
-        compressionFailures = compression.failures
+    init(replacing result: PhotoCopies, summary: String, singlePhoto: Bool) {
+        batches = result.replacementBatches
+        replacementFailures = result.failures
+        isSinglePhoto = singlePhoto
         explanation = "\(summary)\nПри замене оригиналы из списка попадут в Корзину. Копии сохранятся в любом случае."
     }
 
@@ -2364,13 +2376,20 @@ extension PhotoRemovalDestination {
 extension PhotoStorageSummary {
     var sizeDescription: String {
         if count > 0 && unknownSizeCount == count { return "размер неизвестен" }
-        let inMegabytes = bytes >= 1_000_000
-        let value = bytes / (inMegabytes ? 1_000_000 : 1_000)
-        let size = "\(value.formatted(.number.precision(.fractionLength(0...2)))) \(inMegabytes ? "МБ" : "КБ")"
+        let size = Self.formattedSize(bytes: bytes)
         if unknownSizeCount > 0 {
             return "\(size) по известным размерам; без размера: \(unknownSizeCount)"
         }
         return size
+    }
+
+    static func formattedSize(bytes: Decimal) -> String {
+        let inMegabytes = bytes >= 1_000_000
+        let value = bytes / (inMegabytes ? 1_000_000 : 1_000)
+        let minimum = Decimal(1) / 100
+        let belowMinimum = value > 0 && value < minimum
+        let amount = (belowMinimum ? minimum : value).formatted(.number.precision(.fractionLength(0...2)))
+        return "\(belowMinimum ? "< " : "")\(amount) \(inMegabytes ? "МБ" : "КБ")"
     }
 
     static let trashNote = "Перенос в Корзину не освобождает место; указаны размеры файлов, а не объём освобождённого места."
@@ -2401,10 +2420,11 @@ struct CleanupSheet: View {
     }
 
     var body: some View {
-        let isReplacingOriginals = plan.compressionFailures != nil
+        let isReplacingOriginals = plan.replacementFailures != nil
         let target: PhotoRemovalDestination = isReplacingOriginals ? .trash : destination
+        let replacementTitle = plan.isSinglePhoto ? "Заменить оригинал копией?" : "Заменить оригиналы уменьшенными копиями?"
         VStack(alignment: .leading, spacing: 14) {
-            Text(isReplacingOriginals ? "Заменить оригиналы уменьшенными копиями?" : "Переместить фото?")
+            Text(isReplacingOriginals ? replacementTitle : "Переместить фото?")
                 .font(.title2.bold())
             Text(plan.explanation)
             let protectedPlan = plan.excludingFavorites(favoritePaths)
@@ -2421,7 +2441,7 @@ struct CleanupSheet: View {
             }
             Text("К переносу: \(summary.count) · \(summary.sizeDescription)").fontWeight(.semibold)
             let retainedCount = plan.batches.flatMap(\.retained).count
-            if let failures = plan.compressionFailures {
+            if let failures = plan.replacementFailures {
                 if !failures.isEmpty {
                     DisclosureGroup("Не удалось уменьшить: \(failures.count)") {
                         Text(failures.prefix(5).joined(separator: "\n"))
@@ -2467,9 +2487,11 @@ struct CleanupSheet: View {
             }
             HStack {
                 Spacer()
-                Button(isReplacingOriginals ? "Оставить оригиналы" : cancelTitle, action: onCancel)
+                let keepTitle = plan.isSinglePhoto ? "Оставить оригинал" : "Оставить оригиналы"
+                let replaceTitle = plan.isSinglePhoto ? "Заменить оригинал" : "Заменить оригиналы"
+                Button(isReplacingOriginals ? keepTitle : cancelTitle, action: onCancel)
                     .keyboardShortcut(.cancelAction)
-                Button(isReplacingOriginals ? "Заменить оригиналы" : target.actionTitle, role: .destructive, action: confirmAction)
+                Button(isReplacingOriginals ? replaceTitle : target.actionTitle, role: .destructive, action: confirmAction)
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
                     .disabled(!canConfirm(photoCount: summary.count, challenge: activeChallenge))

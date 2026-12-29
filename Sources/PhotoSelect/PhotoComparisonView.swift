@@ -119,9 +119,16 @@ struct PhotoComparisonViewport: NSViewRepresentable {
             guard let camera, !bounds.isEmpty else { return }
             NSGraphicsContext.saveGraphicsState()
             NSBezierPath(rect: bounds).addClip()
-            NSGraphicsContext.current?.imageInterpolation = .high
-            image.draw(in: camera.wrappedValue.imageRect(in: bounds, imageSize: image.size))
+            NSGraphicsContext.current?.imageInterpolation = camera.wrappedValue.actualSize ? .none : .high
+            image.draw(in: camera.wrappedValue.imageRect(in: bounds, imageSize: image.size, backingScale: backingScale))
             NSGraphicsContext.restoreGraphicsState()
+        }
+
+        private var backingScale: CGFloat { window?.backingScaleFactor ?? 1 }
+
+        override func viewDidChangeBackingProperties() {
+            super.viewDidChangeBackingProperties()
+            needsDisplay = true
         }
 
         override func scrollWheel(with event: NSEvent) {
@@ -139,7 +146,9 @@ struct PhotoComparisonViewport: NSViewRepresentable {
 
         override func mouseDown(with event: NSEvent) {
             dragPoint = convert(event.locationInWindow, from: nil)
-            if event.clickCount == 2 { camera?.wrappedValue = PhotoComparisonCamera() }
+            if event.clickCount == 2, let camera {
+                camera.wrappedValue = PhotoComparisonCamera(actualSize: camera.wrappedValue.actualSize)
+            }
         }
 
         override func mouseDragged(with event: NSEvent) {
@@ -156,7 +165,7 @@ struct PhotoComparisonViewport: NSViewRepresentable {
 
         private func pan(by delta: CGSize) {
             guard let camera, !bounds.isEmpty else { return }
-            camera.wrappedValue.pan(by: delta, in: bounds, imageSize: image.size)
+            camera.wrappedValue.pan(by: delta, in: bounds, imageSize: image.size, backingScale: backingScale)
         }
 
         private func magnify(by multiplier: CGFloat, with event: NSEvent) {

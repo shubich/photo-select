@@ -37,17 +37,25 @@ public struct PhotoComparison {
 public struct PhotoComparisonCamera: Equatable {
     public private(set) var zoom: CGFloat = 1
     public private(set) var center = CGPoint(x: 0.5, y: 0.5)
+    public let actualSize: Bool
 
-    public init() {}
+    public init(actualSize: Bool = false) {
+        self.actualSize = actualSize
+    }
 
-    public func imageRect(in viewport: CGRect, imageSize: CGSize) -> CGRect {
-        let fit = min(viewport.width / imageSize.width, viewport.height / imageSize.height)
-        let size = CGSize(width: imageSize.width * fit * zoom, height: imageSize.height * fit * zoom)
-        return CGRect(x: viewport.midX - size.width * center.x, y: viewport.midY - size.height * center.y,
+    public func imageRect(in viewport: CGRect, imageSize: CGSize, backingScale: CGFloat = 1) -> CGRect {
+        let scale = actualSize ? 1 / backingScale
+            : min(viewport.width / imageSize.width, viewport.height / imageSize.height) * zoom
+        let size = CGSize(width: imageSize.width * scale, height: imageSize.height * scale)
+        let x = viewport.midX - size.width * visibleCenter(center.x, image: size.width, viewport: viewport.width)
+        let y = viewport.midY - size.height * visibleCenter(center.y, image: size.height, viewport: viewport.height)
+        return CGRect(x: actualSize ? (x * backingScale).rounded() / backingScale : x,
+                      y: actualSize ? (y * backingScale).rounded() / backingScale : y,
                       width: size.width, height: size.height)
     }
 
     public mutating func magnify(by multiplier: CGFloat) {
+        guard !actualSize else { return }
         zoom = min(max(1, zoom * multiplier), 5)
         if zoom == 1 { self = Self() }
     }
@@ -63,10 +71,23 @@ public struct PhotoComparisonCamera: Equatable {
               y: (point.y - viewport.midY) / rect.height * change)
     }
 
-    public mutating func pan(by delta: CGSize, in viewport: CGRect, imageSize: CGSize) {
-        guard zoom > 1 else { return }
-        let rect = imageRect(in: viewport, imageSize: imageSize)
+    public mutating func pan(by delta: CGSize, in viewport: CGRect, imageSize: CGSize, backingScale: CGFloat = 1) {
+        guard actualSize || zoom > 1 else { return }
+        let rect = imageRect(in: viewport, imageSize: imageSize, backingScale: backingScale)
+        if actualSize {
+            center.x = visibleCenter(visibleCenter(center.x, image: rect.width, viewport: viewport.width)
+                                     - delta.width / rect.width, image: rect.width, viewport: viewport.width)
+            center.y = visibleCenter(visibleCenter(center.y, image: rect.height, viewport: viewport.height)
+                                     - delta.height / rect.height, image: rect.height, viewport: viewport.height)
+            return
+        }
         shift(x: -delta.width / rect.width, y: -delta.height / rect.height)
+    }
+
+    private func visibleCenter(_ position: CGFloat, image: CGFloat, viewport: CGFloat) -> CGFloat {
+        guard actualSize else { return position }
+        let margin = min(0.5, viewport / (2 * image))
+        return min(max(position, margin), 1 - margin)
     }
 
     private mutating func shift(x: CGFloat, y: CGFloat) {

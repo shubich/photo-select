@@ -64,7 +64,7 @@ struct PhotoResizeSheet: View {
             }
             Toggle("Оставить оригинал", isOn: $keepingOriginal)
             if !keepingOriginal {
-                Text("Оригинал попадёт в Корзину только после проверки, что копия читается и весит меньше. Место освободится после очистки Корзины.")
+                Text("Сначала сравните оригинал с копией. Перенос в Корзину потребует отдельного подтверждения; заменить оригинал можно только копией, которая весит меньше.")
                     .foregroundStyle(.secondary)
             }
             Text("Копия сохраняется в том же формате. Не все метаданные переносятся.")
@@ -72,7 +72,7 @@ struct PhotoResizeSheet: View {
             HStack {
                 Spacer()
                 Button("Отмена", action: onCancel).keyboardShortcut(.cancelAction)
-                Button(keepingOriginal ? "Сохранить копию" : "Заменить копией") {
+                Button(keepingOriginal ? "Сохранить копию" : "Подготовить замену…") {
                     if let options { onConfirm(options, keepingOriginal) }
                 }
                 .buttonStyle(.borderedProminent)
@@ -86,7 +86,7 @@ struct PhotoResizeSheet: View {
     private var originalDetails: String {
         let size = "\(resize.original.width) × \(resize.original.height) пикселей"
         guard let bytes = resize.photo.byteCount else { return size }
-        return "\(size) · \(Int64(clamping: bytes).formatted(.byteCount(style: .file)))"
+        return "\(size) · \(PhotoStorageSummary.formattedSize(bytes: Decimal(bytes)))"
     }
 
     private func sizeField(_ title: LocalizedStringKey, axis: PhotoResize.Axis) -> some View {

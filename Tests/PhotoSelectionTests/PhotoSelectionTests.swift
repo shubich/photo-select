@@ -48,6 +48,21 @@ final class PhotoSelectionTests: XCTestCase {
         XCTAssertEqual(camera, PhotoComparisonCamera())
     }
 
+    func testActualSizeComparisonUsesDisplayPixelsAndPansOnlyOverflowingAxes() {
+        let viewport = CGRect(x: 0, y: 0, width: 300, height: 220)
+        let image = CGSize(width: 1600, height: 400)
+        var camera = PhotoComparisonCamera(actualSize: true)
+        XCTAssertEqual(camera.imageRect(in: viewport, imageSize: image, backingScale: 2),
+                       CGRect(x: -250, y: 10, width: 800, height: 200))
+        camera.pan(by: CGSize(width: 40, height: 50), in: viewport, imageSize: image, backingScale: 2)
+        XCTAssertEqual(camera.imageRect(in: viewport, imageSize: image, backingScale: 2),
+                       CGRect(x: -210, y: 10, width: 800, height: 200))
+        camera.pan(by: CGSize(width: 1000, height: 0), in: viewport, imageSize: image, backingScale: 2)
+        camera.magnify(by: 2)
+        XCTAssertEqual(camera.imageRect(in: viewport, imageSize: image, backingScale: 2),
+                       CGRect(x: 0, y: 10, width: 800, height: 200))
+    }
+
     func testCleanupRulesProtectKeptPhotosAndExcludeUnratedPhotosFromRatingMode() throws {
         try withFolder { folder in
             let paths = try (1...4).map { try makeFile("photo\($0).jpg", in: folder) }
@@ -215,6 +230,26 @@ final class PhotoSelectionTests: XCTestCase {
                 XCTAssertLessThan(try XCTUnwrap(copy.byteCount), try XCTUnwrap(original.byteCount))
             }
             XCTAssertNoThrow(try tiny.verifyUnchanged())
+        }
+    }
+
+    func testCompressionComparisonUsesOrientedOutputDimensionsAndRejectsChangedCopies() throws {
+        try withFolder { folder in
+            let original = try Photo(url: makeImage("rotated.jpg", in: folder, offset: 0, type: .jpeg,
+                                                   width: 256, height: 128, properties: [
+                                                    kCGImagePropertyOrientation: CGImagePropertyOrientation.right.rawValue,
+                                                   ]))
+            let result = PhotoCopies.compress([original], using: .balanced)
+            let copy = try XCTUnwrap(result.copies.first)
+            let images = try PhotoResize.comparisonImages(original: original, copy: copy)
+            XCTAssertEqual(images.before.width, 64)
+            XCTAssertEqual(images.before.height, 128)
+            XCTAssertEqual(images.after.width, images.before.width)
+            XCTAssertEqual(images.after.height, images.before.height)
+
+            try Data([1, 2, 3]).write(to: copy.url, options: .atomic)
+            XCTAssertThrowsError(try PhotoResize.comparisonImages(original: original, copy: copy))
+            XCTAssertNoThrow(try original.verifyUnchanged())
         }
     }
 
@@ -970,6 +1005,39 @@ final class PhotoSelectionTests: XCTestCase {
             XCTAssertTrue(manager.fileExists(atPath: result.copy.url.path))
             XCTAssertFalse(manager.fileExists(atPath: url.path))
             XCTAssertEqual(result.move?.destination, trashURL)
+        }
+    }
+
+    func testSingleResizePreparesComparisonAndKeepsOriginalUntilReplacement() throws {
+        try withFolder { folder in
+            let original = try Photo(url: makeImage("photo.jpg", in: folder, offset: 0, type: .jpeg, width: 256, height: 128))
+            let resize = try PhotoResize(photo: original)
+            let result = try PhotoCopies.resize(resize, using: .custom(pixels: 128, axis: .width), requiresSavings: true)
+            let copy = try XCTUnwrap(result.copies.first)
+            let replacement = try XCTUnwrap(result.replacementBatches.first)
+            XCTAssertEqual(replacement.photos.map(\.id), [original.id])
+            XCTAssertEqual(replacement.retained.map(\.id), [copy.id])
+            XCTAssertNoThrow(try original.verifyUnchanged())
+            let images = try PhotoResize.comparisonImages(original: original, copy: copy)
+            XCTAssertEqual(images.before.width, 128)
+            XCTAssertEqual(images.after.width, 128)
+        }
+    }
+
+    func testSingleResizeAllowsLargerCustomCopyOnlyWhenKeepingOriginal() throws {
+        try withFolder { folder in
+            let url = try makeImage("original.png", in: folder, offset: 0, width: 64, height: 64)
+            let resize = try PhotoResize(photo: Photo(url: url))
+            let options = PhotoResize.Options.custom(pixels: 512, axis: .width)
+            XCTAssertThrowsError(try PhotoCopies.resize(resize, using: options, requiresSavings: true))
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), [url.lastPathComponent])
+
+            let result = try PhotoCopies.resize(resize, using: options, requiresSavings: false)
+            let copy = try XCTUnwrap(result.copies.first)
+            let images = try PhotoResize.comparisonImages(original: resize.photo, copy: copy)
+            XCTAssertEqual(images.before.width, 512)
+            XCTAssertEqual(images.after.width, 512)
+            XCTAssertNoThrow(try resize.photo.verifyUnchanged())
         }
     }
 
