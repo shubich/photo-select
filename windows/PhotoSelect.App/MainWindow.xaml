@@ -74,6 +74,9 @@
                     <MenuItem Header="Экспортировать выбранные…" Tag="current" Click="Export" />
                     <MenuItem Header="Конвертировать выбранные в JPEG…" Tag="jpeg" Click="Export" />
                     <Separator />
+                    <MenuItem Header="Сведения о файле…" Click="ShowFileInfo" />
+                    <MenuItem Header="Показать в Проводнике" Click="ShowInExplorer" />
+                    <Separator />
                     <MenuItem Header="Переместить в Корзину…" Click="RecycleSelected" InputGestureText="Delete" />
                 </ContextMenu>
             </Grid.ContextMenu>

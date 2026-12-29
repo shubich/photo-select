@@ -10,13 +10,22 @@ internal static class PreviewImage
         error is IOException or UnauthorizedAccessException or ArgumentException or FormatException
             or NotSupportedException or System.Runtime.InteropServices.COMException;
 
+    public static (int Width, int Height) ReadDimensions(string path)
+    {
+        using var stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        var decoder = BitmapDecoder.Create(stream, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None);
+        var frame = FirstFrame(decoder);
+        var orientation = OrientationOf(decoder, frame);
+        return orientation.M11 == 0
+            ? (frame.PixelHeight, frame.PixelWidth)
+            : (frame.PixelWidth, frame.PixelHeight);
+    }
+
     public static BitmapSource Read(string path, int maxEdge = 2000)
     {
         using var stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
         var decoder = BitmapDecoder.Create(stream, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None);
-        if (decoder.Frames.Count == 0)
-            throw new FileFormatException("В файле нет изображения.");
-        var frame = decoder.Frames[0];
+        var frame = FirstFrame(decoder);
         var wide = frame.PixelWidth >= frame.PixelHeight;
         var size = Math.Min(maxEdge, Math.Max(frame.PixelWidth, frame.PixelHeight));
         var orientation = OrientationOf(decoder, frame);
@@ -39,6 +48,9 @@ internal static class PreviewImage
         upright.Freeze();
         return upright;
     }
+
+    private static BitmapFrame FirstFrame(BitmapDecoder decoder) =>
+        decoder.Frames.Count > 0 ? decoder.Frames[0] : throw new FileFormatException("В файле нет изображения.");
 
     private static Matrix OrientationOf(BitmapDecoder decoder, BitmapFrame frame)
     {

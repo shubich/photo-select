@@ -436,6 +436,58 @@ public partial class MainWindow : Window
         }
     }
 
+    private PhotoFile? SingleFileForAction()
+    {
+        var selection = ReviewRows();
+        if (selection.Length == 1)
+            return selection[0].File;
+        Status.Text = "Для этой команды выберите один снимок.";
+        return null;
+    }
+
+    private async void ShowFileInfo(object sender, RoutedEventArgs e)
+    {
+        if (SingleFileForAction() is not { } photo)
+            return;
+        SetBusy(true);
+        try
+        {
+            var (width, height) = await Task.Run(() =>
+            {
+                if (!PhotoFolder.IsUnchanged(photo))
+                    throw new IOException("Снимок изменился или исчез после открытия папки.");
+                return PreviewImage.ReadDimensions(photo.Path);
+            });
+            var written = new DateTime(photo.Stamp.WrittenUtcTicks, DateTimeKind.Utc).ToLocalTime();
+            MessageBox.Show(this,
+                $"{photo.Path}\n\nРазрешение: {width} × {height}\n" +
+                $"Размер: {FileSize.Display(photo.Stamp.Length)}\nИзменён: {written:g}",
+                "Сведения о файле", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+        catch (Exception error) when (PreviewImage.IsReadError(error))
+        {
+            ShowFileErrors([$"{photo.DisplayName}: {error.Message}"], "Не удалось прочитать сведения о файле");
+        }
+        finally
+        {
+            SetBusy(false);
+        }
+    }
+
+    private void ShowInExplorer(object sender, RoutedEventArgs e)
+    {
+        if (SingleFileForAction() is not { } photo)
+            return;
+        try
+        {
+            Explorer.SelectFile(photo.Path);
+        }
+        catch (Exception error) when (PreviewImage.IsReadError(error))
+        {
+            ShowFileErrors([$"{photo.DisplayName}: {error.Message}"], "Не удалось показать снимок в Проводнике");
+        }
+    }
+
     private async void Export(object sender, RoutedEventArgs e)
     {
         if (sender is not MenuItem item || folder is not { } source)
