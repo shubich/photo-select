@@ -274,7 +274,13 @@ private struct ContentView: View {
         }
         .background(WindowFullScreen(isFullScreen: $isFullScreen, request: fullScreenRequest))
         .task(id: sortMetadataKeys) { await loadSortMetadata() }
-        .background(WindowKeyMonitor { key, isRepeat in
+        .background(WindowKeyMonitor(copy: {
+            guard !busy, comparison == nil, reviewSheet == nil, notice == nil, !confirmingKeepReset else { return false }
+            let targets = selectedPhotos
+            guard !targets.isEmpty else { return false }
+            copyPhotoFiles(targets)
+            return true
+        }) { key, isRepeat in
             guard !confirmingKeepReset else { return false }
             if comparison != nil {
                 if let offset = photoStep(for: key) {
@@ -779,7 +785,7 @@ private struct ContentView: View {
             Menu("Для выбранных…") {
                 Button("Сравнить снимки…", action: startComparison)
                     .disabled(targets.isEmpty || browsePhotos.count < 2 || refreshInProgress)
-                Button("Экспортировать оригиналы…") { exportSelection() }
+                Button("Экспортировать оригиналы…") { exportPhotos(targets) }
                     .disabled(safeMode)
                 compressionAction(for: targets, scope: .selection)
                 Divider()
@@ -830,7 +836,6 @@ private struct ContentView: View {
                             .allowsHitTesting(false)
                             .accessibilityHidden(true)
                     }
-                    .contextMenu { photoContextMenu(photo) }
                     .listRowBackground(
                         RoundedRectangle(cornerRadius: 5)
                             .fill(selectedIDs.contains(photo.id) ? Color.primary.opacity(0.16) : .clear)
@@ -839,6 +844,10 @@ private struct ContentView: View {
                     .tag(photo.id)
                     .id(photo.id)
                 }
+            }
+            .contextMenu(forSelectionType: URL.self) { ids in
+                let targets = entries.filter { ids.contains($0.id) }
+                photoContextMenu(targets)
             }
             .listStyle(.sidebar)
             .onAppear {
@@ -858,44 +867,61 @@ private struct ContentView: View {
         }
     }
 
-    @ViewBuilder private func photoContextMenu(_ photo: Photo) -> some View {
-        Button {
-            reviewSheet = .info(photo)
-        } label: {
-            Label("Информация о файле", systemImage: "info.circle")
-        }
-        Button {
-            revealInFinder(photo)
-        } label: {
-            Label("Показать в Finder", systemImage: "folder")
-        }
-        Button {
-            copyPhotoFile(photo)
-        } label: {
-            Label("Скопировать файл", systemImage: "doc.on.doc")
-        }
-        let isFavorite = favoritePaths.contains(photo.url.path)
-        Button {
-            toggleFavorite(photo)
-        } label: {
-            Label(isFavorite ? "Убрать из избранного" : "Добавить в избранное",
-                  systemImage: isFavorite ? "star.fill" : "star")
-        }
-        if !safeMode && (PhotoResize.supports(photo) || HEICConversion.supports(photo)) {
-            Divider()
-        }
-        if !safeMode && PhotoResize.supports(photo) {
-            Button {
-                prepareResize(photo)
-            } label: {
-                Label("Изменить разрешение…", systemImage: "arrow.up.left.and.arrow.down.right")
+    @ViewBuilder private func photoContextMenu(_ targets: [Photo]) -> some View {
+        if let first = targets.first {
+            let single = targets.count == 1
+            if single {
+                Button {
+                    reviewSheet = .info(first)
+                } label: {
+                    Label("Информация о файле", systemImage: "info.circle")
+                }
+                Button {
+                    revealInFinder(first)
+                } label: {
+                    Label("Показать в Finder", systemImage: "folder")
+                }
             }
-        }
-        if !safeMode && HEICConversion.supports(photo) {
             Button {
-                prepareConversion(only: photo.id)
+                copyPhotoFiles(targets)
             } label: {
-                Label("Конвертировать в JPEG…", systemImage: "photo")
+                Label(single ? "Скопировать файл" : "Скопировать файлы", systemImage: "doc.on.doc")
+            }
+            let allFavorites = targets.allSatisfy { favoritePaths.contains($0.url.path) }
+            Button {
+                setFavorites(targets, adding: !allFavorites)
+            } label: {
+                Label(allFavorites ? "Убрать из избранного" : "Добавить в избранное",
+                      systemImage: allFavorites ? "star.fill" : "star")
+            }
+            if !safeMode {
+                let canResize = single && PhotoResize.supports(first)
+                let canConvert = targets.contains(where: HEICConversion.supports)
+                if !single || canResize || canConvert { Divider() }
+                if canResize {
+                    Button {
+                        prepareResize(first)
+                    } label: {
+                        Label("Изменить разрешение…", systemImage: "arrow.up.left.and.arrow.down.right")
+                    }
+                }
+                if canConvert {
+                    Button {
+                        if single {
+                            prepareConversion(only: first.id)
+                        } else {
+                            prepareConversion(from: targets)
+                        }
+                    } label: {
+                        Label("Конвертировать в JPEG…", systemImage: "photo")
+                    }
+                }
+                if !single {
+                    Button("Экспортировать оригиналы…") { exportPhotos(targets) }
+                    compressionAction(for: targets, scope: .selection)
+                    Divider()
+                    Button("\(removalDestination.actionTitle)…", role: .destructive) { _ = reviewPhotos(targets) }
+                }
             }
         }
     }
@@ -980,7 +1006,7 @@ private struct ContentView: View {
                                                  toggling: modifiers.contains(.command))
                         return selection
                     } actions: { photo in
-                        photoContextMenu(photo)
+                        photoContextMenu([photo])
                     }
                     .onAppear { overviewColumnCount = columnCount }
                     .onChange(of: columnCount) { overviewColumnCount = $0 }
@@ -1173,11 +1199,13 @@ private struct ContentView: View {
     }
 
     private func toggleFavorite(_ photo: Photo) {
-        let path = photo.url.path
+        setFavorites([photo], adding: !favoritePaths.contains(photo.url.path))
+    }
+
+    private func setFavorites(_ targets: [Photo], adding: Bool) {
         let previousIndex = browseSelectionIndex
-        var updated = favoritePaths
-        if updated.remove(path) == nil { updated.insert(path) }
-        saveFavorites(updated)
+        let paths = targets.map(\.url.path)
+        saveFavorites(adding ? favoritePaths.union(paths) : favoritePaths.subtracting(paths))
         restoreBrowseSelection(at: previousIndex)
     }
 
@@ -1195,18 +1223,18 @@ private struct ContentView: View {
         }
     }
 
-    private func copyPhotoFile(_ photo: Photo) {
+    private func copyPhotoFiles(_ targets: [Photo]) {
+        let title = targets.count == 1 ? "Не удалось скопировать файл" : "Не удалось скопировать файлы"
         do {
-            try photo.verifyUnchanged()
+            for photo in targets { try photo.verifyUnchanged() }
             let pasteboard = NSPasteboard.general
             pasteboard.clearContents()
-            guard pasteboard.writeObjects([photo.url as NSURL]) else {
-                notice = Notice(title: "Не удалось скопировать файл",
-                                message: "Не удалось записать «\(photo.name)» в буфер обмена.")
+            guard pasteboard.writeObjects(targets.map { $0.url as NSURL }) else {
+                notice = Notice(title: title, message: "Не удалось записать данные в буфер обмена.")
                 return
             }
         } catch {
-            notice = Notice(title: "Не удалось скопировать файл", message: error.localizedDescription)
+            notice = Notice(title: title, message: error.localizedDescription)
         }
     }
 
@@ -1392,8 +1420,11 @@ private struct ContentView: View {
     }
 
     private func reviewSelectedPhotos() -> Bool {
+        reviewPhotos(selectedPhotos)
+    }
+
+    private func reviewPhotos(_ targets: [Photo]) -> Bool {
         guard !safeMode, !busy, reviewSheet == nil, notice == nil else { return false }
-        let targets = selectedPhotos
         guard let first = targets.first else { return false }
         if targets.count == 1 {
             reviewSheet = .cleanup(CleanupPlan(singlePhoto: first))
@@ -1487,9 +1518,9 @@ private struct ContentView: View {
         listSelection.remap(replacements)
     }
 
-    private func prepareConversion(only photoID: URL? = nil) {
+    private func prepareConversion(only photoID: URL? = nil, from targets: [Photo]? = nil) {
         guard !safeMode, !busy, let folder else { return }
-        let conversion = HEICConversion(folder: folder, photos: photos, only: photoID)
+        let conversion = HEICConversion(folder: folder, photos: targets ?? photos, only: photoID)
         guard conversion.count > 0 else { return }
         reviewSheet = .convert(conversion)
     }
@@ -1531,8 +1562,7 @@ private struct ContentView: View {
         }
     }
 
-    private func exportSelection() {
-        let targets = selectedPhotos
+    private func exportPhotos(_ targets: [Photo]) {
         guard !busy, !targets.isEmpty, beginFileWrite() else { return }
         let panel = NSOpenPanel()
         panel.canChooseFiles = false

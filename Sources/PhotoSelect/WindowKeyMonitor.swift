@@ -10,16 +10,21 @@ func photoStep(for key: Int) -> Int? {
 }
 
 struct WindowKeyMonitor: NSViewRepresentable {
+    var copy: (() -> Bool)? = nil
     let handle: (_ key: Int, _ isRepeat: Bool) -> Bool
 
     func makeNSView(context: Context) -> MonitorView { MonitorView() }
 
-    func updateNSView(_ view: MonitorView, context: Context) { view.handle = handle }
+    func updateNSView(_ view: MonitorView, context: Context) {
+        view.handle = handle
+        view.copy = copy
+    }
 
     static func dismantleNSView(_ view: MonitorView, coordinator: ()) { view.stopMonitoring() }
 
     final class MonitorView: NSView {
         var handle: ((Int, Bool) -> Bool)?
+        var copy: (() -> Bool)?
         private var monitor: Any?
 
         override func viewDidMoveToWindow() {
@@ -28,8 +33,15 @@ struct WindowKeyMonitor: NSViewRepresentable {
             guard window != nil else { return }
             // Handle shortcuts before the focused list or scroll view consumes them.
             monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-                guard let self, let window = self.window, event.window === window,
-                      event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+                guard let self, let window = self.window, event.window === window else { return event }
+                let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
+                if modifiers == .command, !(window.firstResponder is NSTextView),
+                   [event.characters, event.charactersIgnoringModifiers].contains(where: {
+                       $0?.lowercased() == "c" || $0?.lowercased() == "с"
+                   }), self.copy?() == true {
+                    return nil
+                }
+                guard modifiers.isEmpty,
                       let key = event.charactersIgnoringModifiers?.unicodeScalars.first,
                       self.handle?(Int(key.value), event.isARepeat) == true else { return event }
                 return nil
