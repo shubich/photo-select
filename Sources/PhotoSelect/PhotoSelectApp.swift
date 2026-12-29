@@ -680,6 +680,7 @@ private struct ContentView: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .help(photo.name)
+                photoTextCopyMenu(photo)
                 Text("Камера: \(camera)")
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -1273,7 +1274,7 @@ private struct ContentView: View {
             }
         }
         .padding(.leading, CGFloat(depth) * 14)
-        .help(includesSubfolders ? photo.url.path : photo.name)
+        .help(includesSubfolders ? "\(photo.name)\n\(photo.url.path)" : photo.name)
         .contentShape(Rectangle())
         .background {
             NeutralPhotoListHighlight(onClick: photo.id == reopenID ? {
@@ -1400,6 +1401,9 @@ private struct ContentView: View {
                 copyPhotoFiles(targets)
             } label: {
                 Label(single ? "Скопировать файл" : "Скопировать файлы", systemImage: "doc.on.doc")
+            }
+            if single {
+                photoTextCopyActions(first)
             }
             let allFavorites = targets.allSatisfy { favoritePaths.contains($0.url.path) }
             Button {
@@ -1862,6 +1866,32 @@ private struct ContentView: View {
         }
     }
 
+    private func photoTextCopyMenu(_ photo: Photo) -> some View {
+        Menu {
+            photoTextCopyActions(photo)
+        } label: {
+            Label("Скопировать имя или путь", systemImage: "doc.on.clipboard").labelStyle(.iconOnly)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Скопировать полное имя или путь к файлу")
+    }
+
+    @ViewBuilder private func photoTextCopyActions(_ photo: Photo) -> some View {
+        Button("Скопировать имя файла") { copyPhotoText(photo.name) }
+        Button("Скопировать полный путь") { copyPhotoText(photo.url.path) }
+    }
+
+    private func copyPhotoText(_ text: String) {
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        if !pasteboard.setString(text, forType: .string) {
+            notice = Notice(title: "Не удалось скопировать текст",
+                            message: "Не удалось записать данные в буфер обмена.")
+        }
+    }
+
     private func photoDetails(_ photo: Photo) -> some View {
         let metadata = previewDetails?.id == photo.id ? previewDetails?.metadata : nil
         return HStack(spacing: 6) {
@@ -1870,6 +1900,7 @@ private struct ContentView: View {
                 .truncationMode(.middle)
                 .help(photo.name)
                 .layoutPriority(-1)
+            photoTextCopyMenu(photo)
             if let date = metadata?.captureDate {
                 Divider().frame(height: 16)
                 Text(date).lineLimit(1).help("Дата съёмки: \(date)")
