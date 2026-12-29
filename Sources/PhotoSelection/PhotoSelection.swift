@@ -204,11 +204,18 @@ public struct SelectionCleanupChallenge: Sendable {
 
     public let left: Int
     public let right: Int
+    private let threshold: Int
 
     public init?(photoCount: Int, enabled: Bool, threshold: Int) {
-        guard enabled, photoCount >= max(Self.minimumThreshold, threshold) else { return nil }
+        let threshold = max(Self.minimumThreshold, threshold)
+        guard enabled, photoCount >= threshold else { return nil }
+        self.threshold = threshold
         left = Int.random(in: 2...9)
         right = Int.random(in: 2...9)
+    }
+
+    public func isRequired(forPhotoCount count: Int) -> Bool {
+        count >= threshold
     }
 
     public func accepts(_ answer: String) -> Bool {

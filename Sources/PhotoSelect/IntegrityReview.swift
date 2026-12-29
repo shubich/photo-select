@@ -3,6 +3,7 @@ import SwiftUI
 
 struct IntegrityReview: View {
     let result: IntegrityResult
+    let favoritePaths: Set<String>
     let onConfirm: (CleanupPlan) -> Void
     let onClose: () -> Void
 
@@ -12,7 +13,8 @@ struct IntegrityReview: View {
 
     var body: some View {
         if let plan {
-            CleanupSheet(plan: plan, cancelTitle: "Назад", onConfirm: { onConfirm(plan) }, onCancel: { self.plan = nil })
+            CleanupSheet(plan: plan, favoritePaths: favoritePaths, cancelTitle: "Назад",
+                         onConfirm: onConfirm, onCancel: { self.plan = nil })
         } else {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Проверка целостности снимков").font(.title2.bold())

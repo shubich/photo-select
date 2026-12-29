@@ -45,6 +45,10 @@ public struct TrashBatch: Sendable {
         self.retained = retained
     }
 
+    public func excludingFavorites(_ paths: Set<String>) -> Self {
+        Self(photos: photos.filter { !paths.contains($0.url.path) }, retained: retained)
+    }
+
     public func moveToTrash() -> (moved: Set<URL>, failures: [String]) {
         do {
             for photo in retained { try photo.verifyUnchanged() }

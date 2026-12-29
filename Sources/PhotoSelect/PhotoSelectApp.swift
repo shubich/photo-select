@@ -206,20 +206,21 @@ private struct ContentView: View {
         .sheet(item: $reviewSheet) { sheet in
             switch sheet {
             case .cleanup(let plan, let challenge):
-                CleanupSheet(plan: plan, challenge: challenge, onConfirm: { confirm(plan) },
+                CleanupSheet(plan: plan, favoritePaths: favoritePaths, challenge: challenge, onConfirm: confirm,
                              onCancel: { reviewSheet = nil })
             case .matches(let kind, let result):
-                MatchReview(kind: kind, result: result, onCleanGroup: clean,
+                MatchReview(kind: kind, result: result, favoritePaths: favoritePaths, onCleanGroup: clean,
                             onClose: { reviewSheet = nil })
             case .integrity(let result):
-                IntegrityReview(result: result, onConfirm: confirm, onClose: { reviewSheet = nil })
+                IntegrityReview(result: result, favoritePaths: favoritePaths,
+                                onConfirm: confirm, onClose: { reviewSheet = nil })
             case .info(let photo):
                 PhotoInfo(photo: photo, onClose: { reviewSheet = nil })
             case .rename(let folder):
                 PhotoRenameSheet(folder: folder, onConfirm: confirmRename, onCancel: { reviewSheet = nil })
             case .convert(let conversion):
-                HEICConversionSheet(conversion: conversion,
-                                    onConfirm: { confirmConversion(conversion, keepingOriginals: $0) },
+                HEICConversionSheet(conversion: conversion, favoritePaths: favoritePaths,
+                                    onConfirm: confirmConversion,
                                     onCancel: { reviewSheet = nil })
             case .resize(let resize):
                 PhotoResizeSheet(resize: resize,
@@ -1288,10 +1289,17 @@ private enum ReviewSheet: Identifiable {
 }
 
 struct CleanupPlan: Sendable {
-    let batches: [TrashBatch]
+    private(set) var batches: [TrashBatch]
     let explanation: String
     private(set) var isSinglePhoto = false
     var photos: [Photo] { batches.flatMap(\.photos) }
+
+    func excludingFavorites(_ paths: Set<String>) -> Self {
+        guard !isSinglePhoto else { return self }
+        var plan = self
+        plan.batches = batches.map { $0.excludingFavorites(paths) }
+        return plan
+    }
 
     init(photos: [Photo], rule: CleanupRule, scope: String, includingUnreviewed: Bool) {
         batches = [TrashBatch(photos: photos)]
@@ -1317,7 +1325,7 @@ struct CleanupPlan: Sendable {
 
     init(matchGroup batch: TrashBatch) {
         batches = [batch]
-        explanation = "В список вошли неотмеченные снимки текущей группы. В группе останется фото: \(batch.retained.count)."
+        explanation = "Проверьте неотмеченные снимки текущей группы."
     }
 
     init(suspectPhotos: [Photo]) {
@@ -1358,34 +1366,54 @@ extension PhotoStorageSummary {
 
 struct CleanupSheet: View {
     let plan: CleanupPlan
+    let favoritePaths: Set<String>
     var challenge: SelectionCleanupChallenge?
     var previouslyTrashed: PhotoStorageSummary?
     var cancelTitle = "Отмена"
-    let onConfirm: () -> Void
+    let onConfirm: (CleanupPlan) -> Void
     let onCancel: () -> Void
+    @State private var protectFavorites = true
     @State private var answer = ""
     @State private var confirmed = false
 
-    private var canConfirm: Bool { !confirmed && (challenge?.accepts(answer) ?? true) }
+    private func canConfirm(photoCount: Int, challenge: SelectionCleanupChallenge?) -> Bool {
+        !confirmed && photoCount > 0 && (challenge?.accepts(answer) ?? true)
+    }
 
-    private func confirm() {
-        guard canConfirm else { return }
+    private func confirm(_ finalPlan: CleanupPlan, challenge: SelectionCleanupChallenge?) {
+        guard canConfirm(photoCount: finalPlan.photos.count, challenge: challenge) else { return }
         confirmed = true
-        onConfirm()
+        onConfirm(finalPlan)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Переместить фото в Корзину?").font(.title2.bold())
             Text(plan.explanation)
-            let summary = PhotoStorageSummary(photos: plan.photos)
+            let protectedPlan = plan.excludingFavorites(favoritePaths)
+            let finalPlan = protectFavorites ? protectedPlan : plan
+            let summary = PhotoStorageSummary(photos: finalPlan.photos)
+            let favoriteCount = plan.photos.count - protectedPlan.photos.count
+            let activeChallenge = challenge.flatMap { $0.isRequired(forPhotoCount: summary.count) ? $0 : nil }
+            let confirmAction = { confirm(finalPlan, challenge: activeChallenge) }
+            if favoriteCount > 0 {
+                FavoriteProtectionToggle(isOn: Binding(get: { protectFavorites }, set: {
+                    answer = ""
+                    protectFavorites = $0
+                }), favoriteCount: favoriteCount)
+            }
             Text("К переносу: \(summary.count) · \(summary.sizeDescription)").fontWeight(.semibold)
+            let retainedCount = plan.batches.flatMap(\.retained).count
+            if retainedCount > 0 {
+                Text("В группе останется фото: \(retainedCount + (protectFavorites ? favoriteCount : 0)).")
+                    .foregroundStyle(.secondary)
+            }
             if let previouslyTrashed, previouslyTrashed.count > 0 {
                 Text("Уже перемещено в этом разборе: \(previouslyTrashed.count) · \(previouslyTrashed.sizeDescription)")
             }
             Text(PhotoStorageSummary.trashNote)
                 .foregroundStyle(.secondary)
-            List(plan.photos) { photo in
+            List(finalPlan.photos) { photo in
                 HStack {
                     Text(photo.name)
                     Spacer()
@@ -1393,25 +1421,38 @@ struct CleanupSheet: View {
                 }
             }
             .frame(minHeight: 220)
-            if let challenge {
+            if let challenge = activeChallenge {
                 LabeledContent("Решите пример: \(challenge.left) + \(challenge.right) =") {
                     TextField("Ответ", text: $answer)
                         .frame(width: 80)
                         .accessibilityLabel("Ответ на пример: \(challenge.left) плюс \(challenge.right)")
-                        .onSubmit(confirm)
+                        .onSubmit(confirmAction)
                 }
             }
             HStack {
                 Spacer()
                 Button(cancelTitle, action: onCancel).keyboardShortcut(.cancelAction)
-                Button("В Корзину", role: .destructive, action: confirm)
+                Button("В Корзину", role: .destructive, action: confirmAction)
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
-                    .disabled(!canConfirm)
+                    .disabled(!canConfirm(photoCount: summary.count, challenge: activeChallenge))
             }
         }
         .padding(20)
         .frame(width: 500)
+    }
+}
+
+struct FavoriteProtectionToggle: View {
+    @Binding var isOn: Bool
+    let favoriteCount: Int
+
+    var body: some View {
+        Toggle("Защитить избранное", isOn: $isOn)
+        if isOn {
+            Text("Исключено избранных фото: \(favoriteCount)")
+                .foregroundStyle(.secondary)
+        }
     }
 }
 

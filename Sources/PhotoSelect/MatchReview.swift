@@ -5,6 +5,7 @@ import SwiftUI
 struct MatchReview: View {
     let kind: MatchKind
     let result: MatchResult
+    let favoritePaths: Set<String>
     let onCleanGroup: (CleanupPlan) async -> CleanupResult
     let onClose: () -> Void
 
@@ -26,8 +27,8 @@ struct MatchReview: View {
             ProgressView("Переносим снимки группы в Корзину…")
                 .frame(width: 500, height: 280)
         } else if let plan {
-            CleanupSheet(plan: plan, previouslyTrashed: movedSummary, cancelTitle: "Назад",
-                         onConfirm: { confirm(plan) }, onCancel: { self.plan = nil })
+            CleanupSheet(plan: plan, favoritePaths: favoritePaths, previouslyTrashed: movedSummary, cancelTitle: "Назад",
+                         onConfirm: confirm, onCancel: { self.plan = nil })
         } else if let enlargedIndex {
             enlargedPreview(partiallyCleanedGroup ?? result.groups[groupIndex], at: enlargedIndex)
         } else {

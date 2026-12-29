@@ -10,16 +10,26 @@ public struct HEICConversion: Sendable {
     }
 
     private let folder: URL
-    private let photos: [Photo]
+    private var photos: [Photo]
     private let knownNames: [String]
+    private let isBatch: Bool
 
     public var count: Int { photos.count }
     public var singleName: String? { count == 1 ? photos.first?.name : nil }
+    public var sourceSummary: PhotoStorageSummary { PhotoStorageSummary(photos: photos) }
 
     public init(folder: URL, photos: [Photo], only photoID: URL? = nil) {
         self.folder = folder
         self.photos = photos.filter { Self.supports($0) && (photoID == nil || photoID == $0.id) }
         knownNames = photos.map(\.name)
+        isBatch = photoID == nil
+    }
+
+    public func excludingFavorites(_ paths: Set<String>, keepingOriginals: Bool) -> Self {
+        guard isBatch, !keepingOriginals else { return self }
+        var conversion = self
+        conversion.photos.removeAll { paths.contains($0.url.path) }
+        return conversion
     }
 
     public static func supports(_ photo: Photo) -> Bool {

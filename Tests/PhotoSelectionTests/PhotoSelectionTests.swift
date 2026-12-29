@@ -53,6 +53,24 @@ final class PhotoSelectionTests: XCTestCase {
         XCTAssertNotNil(SelectionCleanupChallenge(photoCount: 6, enabled: true, threshold: 5))
     }
 
+    func testFavoriteProtectionNarrowsTheTrashBatchAndChallengeWithoutChangingRetainedPhotos() throws {
+        try withFolder { folder in
+            let favorite = try Photo(url: makeFile("favorite.jpg", in: folder))
+            let other = try Photo(url: makeFile("other.jpg", in: folder))
+            let retained = try Photo(url: makeFile("retained.jpg", in: folder))
+            let batch = TrashBatch(photos: [favorite, other], retained: [retained])
+            let challenge = try XCTUnwrap(SelectionCleanupChallenge(photoCount: 2, enabled: true, threshold: 2))
+            let filtered = batch.excludingFavorites([favorite.url.path, retained.url.path])
+
+            XCTAssertEqual(filtered.photos.map(\.id), [other.id])
+            XCTAssertEqual(filtered.retained.map(\.id), [retained.id])
+            XCTAssertEqual(PhotoStorageSummary(photos: filtered.photos).bytes, 1)
+            XCTAssertFalse(challenge.isRequired(forPhotoCount: filtered.photos.count))
+            XCTAssertTrue(challenge.isRequired(forPhotoCount: batch.photos.count))
+            XCTAssertTrue(batch.excludingFavorites([favorite.url.path, other.url.path]).photos.isEmpty)
+        }
+    }
+
     func testSelectionCleanupChallengeAcceptsOnlyTheCorrectSum() throws {
         let challenge = try XCTUnwrap(SelectionCleanupChallenge(photoCount: 2, enabled: true, threshold: 2))
         let sum = challenge.left + challenge.right
@@ -315,6 +333,29 @@ final class PhotoSelectionTests: XCTestCase {
             XCTAssertTrue(result.copies.isEmpty)
             XCTAssertTrue(result.replacements.isEmpty)
             XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), ["wrong.heic"])
+        }
+    }
+
+    func testBatchHEICReplacementSkipsFavoritesButCopyingAndSingleConversionDoNot() throws {
+        try withFolder { folder in
+            let favorite = try makeImage("favorite.heic", in: folder, offset: 0, type: .heic)
+            let other = try makeImage("other.heic", in: folder, offset: 0, type: .heic)
+            let photos = try [favorite, other].map(Photo.init(url:))
+            let favorites: Set<String> = [favorite.path]
+            let batch = HEICConversion(folder: folder, photos: photos)
+            let single = HEICConversion(folder: folder, photos: photos, only: favorite)
+
+            XCTAssertEqual(batch.excludingFavorites(favorites, keepingOriginals: true).count, 2)
+            XCTAssertEqual(single.excludingFavorites(favorites, keepingOriginals: false).count, 1)
+            let filtered = batch.excludingFavorites(favorites, keepingOriginals: false)
+            let result = try filtered.apply(keepingOriginals: false) { photo in
+                XCTAssertEqual(photo.id, other)
+                try FileManager.default.removeItem(at: photo.url)
+            }
+            XCTAssertTrue(result.failures.isEmpty, result.failures.joined(separator: "\n"))
+            XCTAssertEqual(result.copies.map(\.name), ["other.jpg"])
+            XCTAssertEqual(Set(result.replacements.keys), [other])
+            XCTAssertTrue(FileManager.default.fileExists(atPath: favorite.path))
         }
     }
 
