@@ -2,9 +2,10 @@ namespace PhotoSelect.Core;
 
 public readonly record struct PhotoStamp(long Length, long WrittenUtcTicks, long CreatedUtcTicks);
 
-public sealed record PhotoFile(string Path, PhotoStamp Stamp)
+public sealed record PhotoFile(string Path, PhotoStamp Stamp, string? RelativePath = null)
 {
     public string Name => System.IO.Path.GetFileName(Path);
+    public string DisplayName => RelativePath ?? Name;
 }
 
 public static class PhotoFolder
@@ -14,13 +15,22 @@ public static class PhotoFolder
         ".jpg", ".jpeg", ".png", ".bmp", ".gif", ".tif", ".tiff"
     };
 
-    public static PhotoFile[] Read(string folder) =>
-        new DirectoryInfo(folder).EnumerateFiles()
+    public static PhotoFile[] Read(string folder, bool includeSubfolders = false)
+    {
+        var directory = new DirectoryInfo(Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder)));
+        return directory.EnumerateFiles("*", new EnumerationOptions
+            {
+                RecurseSubdirectories = includeSubfolders,
+                AttributesToSkip = FileAttributes.Hidden | FileAttributes.ReparsePoint,
+                IgnoreInaccessible = false
+            })
             .Where(IsPhoto)
-            .Select(file => new PhotoFile(file.FullName, Stamp(file)))
-            .OrderBy(photo => photo.Name, StringComparer.OrdinalIgnoreCase)
-            .ThenBy(photo => photo.Name, StringComparer.Ordinal)
+            .Select(file => new PhotoFile(file.FullName, Stamp(file),
+                file.DirectoryName == directory.FullName ? null : Path.GetRelativePath(directory.FullName, file.FullName)))
+            .OrderBy(photo => photo.DisplayName, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(photo => photo.DisplayName, StringComparer.Ordinal)
             .ToArray();
+    }
 
     public static bool IsUnchanged(PhotoFile photo)
     {

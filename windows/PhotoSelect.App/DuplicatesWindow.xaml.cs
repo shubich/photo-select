@@ -24,7 +24,7 @@ public partial class DuplicatesWindow : Window
         if (Groups.SelectedIndex < 0)
             return;
         Frames.ItemsSource = groups[Groups.SelectedIndex].Select((file, index) =>
-            $"{(index == 0 ? "★ " : "")}{file.Name} · {FileSize.Display(file.Stamp.Length)}").ToArray();
+            $"{(index == 0 ? "★ " : "")}{file.DisplayName} · {FileSize.Display(file.Stamp.Length)}").ToArray();
     }
 
     private void Compare(object sender, RoutedEventArgs e)

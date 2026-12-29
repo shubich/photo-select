@@ -74,7 +74,7 @@ public partial class ComparisonWindow : Window
             return;
         pane.Load?.Cancel();
         pane.Photo = photo;
-        pane.Caption.Text = $"{photo.Name} · {FileSize.Display(photo.Stamp.Length)}";
+        pane.Caption.Text = $"{photo.DisplayName} · {FileSize.Display(photo.Stamp.Length)}";
         pane.Image.Source = null;
         pane.Message.Text = "Открываем снимок…";
         using var request = new CancellationTokenSource();

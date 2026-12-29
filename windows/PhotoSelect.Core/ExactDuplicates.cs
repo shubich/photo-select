@@ -32,7 +32,7 @@ public static class ExactDuplicates
                 }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException)
                 {
-                    errors.Add($"{photo.File.Name}: {error.Message}");
+                    errors.Add($"{photo.File.DisplayName}: {error.Message}");
                 }
             }
 

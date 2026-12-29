@@ -20,6 +20,26 @@ public sealed class PhotoReviewTests : IDisposable
     }
 
     [Fact]
+    public void RecursiveReviewKeepsSameNamedPhotosDistinctWithoutLosingTopLevelMarks()
+    {
+        var folder = fixture.CreateSubdirectory("photos");
+        Write(folder, "frame.jpg");
+        Write(folder.CreateSubdirectory("series"), "frame.jpg");
+        var store = new ReviewStore(Path.Combine(fixture.FullName, "reviews"));
+        var topLevel = Assert.Single(PhotoFolder.Read(folder.FullName));
+        var review = store.Open(folder.FullName);
+        review.Save(topLevel, new PhotoMark(true, 5));
+
+        var files = PhotoFolder.Read(folder.FullName, includeSubfolders: true);
+
+        Assert.Equal(new[] { "frame.jpg", Path.Combine("series", "frame.jpg") }, files.Select(file => file.DisplayName));
+        Assert.Equal(new PhotoMark(true, 5), review.Get(files[0]));
+        Assert.Equal(default, review.Get(files[1]));
+        review.Save(files[1], new PhotoMark(false, 1));
+        Assert.Equal(new PhotoMark(true, 5), store.Open(folder.FullName).Get(topLevel));
+    }
+
+    [Fact]
     public void MarksPersistPerFolderWithoutChangingPhotosAndCanBeCleared()
     {
         var folder = fixture.CreateSubdirectory("first");
@@ -199,8 +219,8 @@ public sealed class PhotoReviewTests : IDisposable
         var store = new SessionStore(directory);
         Assert.Null(store.Read());
         store.Save(new ReviewSession(fixture.FullName, null, null, false));
-        var last = new ReviewSession(fixture.CreateSubdirectory("другая папка").FullName, "снимок.jpg",
-            new PhotoStamp(3, 4, 5), true);
+        var last = new ReviewSession(fixture.CreateSubdirectory("другая папка").FullName,
+            Path.Combine("серия", "снимок.jpg"), new PhotoStamp(3, 4, 5), true, IncludeSubfolders: true);
 
         store.Save(last);
 
@@ -212,6 +232,15 @@ public sealed class PhotoReviewTests : IDisposable
     {
         var store = new SessionStore(fixture.FullName);
         store.Save(new ReviewSession("relative", null, null, false));
+
+        Assert.Throws<InvalidDataException>(() => store.Read());
+    }
+
+    [Fact]
+    public void SessionRejectsFramePathsOutsideTheFolder()
+    {
+        var store = new SessionStore(fixture.FullName);
+        store.Save(new ReviewSession(fixture.FullName, Path.Combine("..", "frame.jpg"), default(PhotoStamp), true));
 
         Assert.Throws<InvalidDataException>(() => store.Read());
     }

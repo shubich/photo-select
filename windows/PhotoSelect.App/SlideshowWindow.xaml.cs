@@ -59,7 +59,7 @@ public partial class SlideshowWindow : Window
         UpdatePlayback();
 
         var frame = frames[index];
-        Caption.Text = $"{index + 1} / {frames.Length} · {frame.Name}";
+        Caption.Text = $"{index + 1} / {frames.Length} · {frame.DisplayName}";
         Photo.Source = null;
         LoadingMessage.Text = "Открываем снимок…";
         try

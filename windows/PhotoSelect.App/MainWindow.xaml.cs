@@ -30,6 +30,7 @@ public partial class MainWindow : Window
     private int gridColumns = 1;
     private PhotoRow? selectedRow;
     private PhotoRow? rangeAnchor;
+    private bool includeSubfolders;
     private (WindowStyle Style, ResizeMode Resize, WindowState State, bool Preview)? windowed;
 
     private int ActiveIndex => Array.IndexOf(rows, selectedRow);
@@ -65,16 +66,19 @@ public partial class MainWindow : Window
                 Status.Text = "";
                 return;
             }
-            var (files, saved) = await Task.Run(() => (PhotoFolder.Read(path), store.Open(path)));
+            var recursive = session?.IncludeSubfolders ?? includeSubfolders;
+            var (files, saved) = await Task.Run(() => (PhotoFolder.Read(path, recursive), store.Open(path)));
+            includeSubfolders = recursive;
+            Subfolders.IsChecked = recursive;
             folder = FolderPath.Text = path;
             review = saved;
             SetPreview(false);
             var lastFrame = session is null ? null :
-                files.FirstOrDefault(file => file.Name == session.PhotoName && file.Stamp == session.Stamp);
+                files.FirstOrDefault(file => file.DisplayName == session.PhotoName && file.Stamp == session.Stamp);
             ShowRows(files.Select(file => new PhotoRow(file, saved.Get(file))).ToArray(), lastFrame?.Path);
             if (lastFrame is not null && session?.Preview == true)
                 SetPreview(true);
-            Status.Text = $"Снимков: {files.Length} · Enter — превью · Esc — сетка · пробел — оставить · 1–5 — оценка";
+            ShowFolderStatus(files.Length);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
         {
@@ -89,10 +93,39 @@ public partial class MainWindow : Window
         }
     }
 
+    private void ShowFolderStatus(int count) =>
+        Status.Text = $"Снимков: {count} · Enter — превью · Esc — сетка · пробел — оставить · 1–5 — оценка";
+
+    private async void ChangeSubfolders(object sender, RoutedEventArgs e)
+    {
+        if (!Browser.IsEnabled || folder is not { } path || review is not { } saved)
+            return;
+        var recursive = Subfolders.IsChecked == true;
+        SetBusy(true);
+        Status.Text = "Читаем папку…";
+        try
+        {
+            var files = await Task.Run(() => PhotoFolder.Read(path, recursive));
+            includeSubfolders = recursive;
+            ShowRows(files.Select(file => new PhotoRow(file, saved.Get(file))).ToArray(), selectedRow?.File.Path);
+            ShowFolderStatus(files.Length);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            Subfolders.IsChecked = includeSubfolders;
+            Status.Text = $"Не удалось обновить список снимков: {error.Message}";
+        }
+        finally
+        {
+            SetBusy(false);
+        }
+    }
+
     private void SetBusy(bool busy)
     {
         OpenFolderButton.IsEnabled = Browser.IsEnabled = !busy;
-        Filters.IsEnabled = CleanupButton.IsEnabled = ExportMenu.IsEnabled = !busy && allRows.Length > 0;
+        Filters.IsEnabled = !busy && folder is not null;
+        CleanupButton.IsEnabled = ExportMenu.IsEnabled = !busy && allRows.Length > 0;
         FindButton.IsEnabled = !busy && allRows.Length >= 2;
     }
 
@@ -168,7 +201,7 @@ public partial class MainWindow : Window
         ExportCurrent.IsEnabled = CompressCurrent.IsEnabled = row is not null;
         SlideshowCurrent.IsEnabled = row is not null;
         SlideshowSelected.IsEnabled = row is not null;
-        PhotoTitle.Text = row?.File.Name ?? "";
+        PhotoTitle.Text = row?.File.DisplayName ?? "";
         if (row is not null)
         {
             UpdateControls(row);
@@ -371,7 +404,7 @@ public partial class MainWindow : Window
                 }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException or COMException)
                 {
-                    errors.Add($"{photo.Name}: {error.Message}");
+                    errors.Add($"{photo.DisplayName}: {error.Message}");
                 }
             }
 
@@ -379,7 +412,8 @@ public partial class MainWindow : Window
                 .FirstOrDefault(row => !moved.Contains(row.File.Path))?.File.Path;
             try
             {
-                var files = await Task.Run(() => PhotoFolder.Read(path));
+                var recursive = includeSubfolders;
+                var files = await Task.Run(() => PhotoFolder.Read(path, recursive));
                 ShowRows(files.Select(file => new PhotoRow(file, saved.Get(file))).ToArray(), nextPath);
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
@@ -461,7 +495,7 @@ public partial class MainWindow : Window
                     }
                     catch (Exception error) when (PreviewImage.IsReadError(error))
                     {
-                        failures.Add($"{photo.Name}: {error.Message}");
+                        failures.Add($"{photo.DisplayName}: {error.Message}");
                     }
                 return (failures, skipped);
             });
@@ -615,8 +649,8 @@ public partial class MainWindow : Window
             return;
         try
         {
-            sessions.Save(new ReviewSession(path, selectedRow?.File.Name, selectedRow?.File.Stamp,
-                windowed?.Preview ?? PreviewPane.IsVisible));
+            sessions.Save(new ReviewSession(path, selectedRow?.File.DisplayName, selectedRow?.File.Stamp,
+                windowed?.Preview ?? PreviewPane.IsVisible, includeSubfolders));
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {

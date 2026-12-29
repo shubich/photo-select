@@ -37,7 +37,7 @@ public partial class CleanupWindow : Window
     {
         Pending = candidates.Select(photo => photo.File).ToArray();
         Candidates.ItemsSource = candidates.Select(photo =>
-            $"{(photo.Mark.Keep ? "✓ " : "")}{photo.File.Name} · {FileSize.Display(photo.File.Stamp.Length)}").ToArray();
+            $"{(photo.Mark.Keep ? "✓ " : "")}{photo.File.DisplayName} · {FileSize.Display(photo.File.Stamp.Length)}").ToArray();
         Summary.Text = $"Снимков: {Pending.Length} · {FileSize.Display(Pending.Sum(photo => photo.Stamp.Length))}";
         ConfirmButton.IsEnabled = Pending.Length > 0;
     }

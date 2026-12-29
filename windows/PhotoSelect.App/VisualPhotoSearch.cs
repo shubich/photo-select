@@ -26,7 +26,7 @@ internal static class VisualPhotoSearch
             }
             catch (Exception error) when (PreviewImage.IsReadError(error))
             {
-                errors.Add($"{file.Name}: {error.Message}");
+                errors.Add($"{file.DisplayName}: {error.Message}");
             }
         }
         return new PhotoMatchResult(VisualSimilarity.Group(entries, cancellation), errors.ToArray());

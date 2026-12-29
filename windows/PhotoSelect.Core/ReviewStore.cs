@@ -45,7 +45,7 @@ public sealed class FolderReview
     }
 
     public PhotoMark Get(PhotoFile photo) =>
-        entries.TryGetValue(photo.Name, out var entry) && entry.Stamp == photo.Stamp ? entry.Mark : default;
+        entries.TryGetValue(photo.DisplayName, out var entry) && entry.Stamp == photo.Stamp ? entry.Mark : default;
 
     public void Save(PhotoFile photo, PhotoMark mark) => SaveMany([(photo, mark)]);
 
@@ -57,15 +57,15 @@ public sealed class FolderReview
             if (mark.Rating is < 0 or > 5)
                 throw new ArgumentOutOfRangeException(nameof(changes), "Рейтинг должен быть от 0 до 5.");
             var current = updated ?? entries;
-            var previous = current.TryGetValue(photo.Name, out var entry) && entry.Stamp == photo.Stamp
+            var previous = current.TryGetValue(photo.DisplayName, out var entry) && entry.Stamp == photo.Stamp
                 ? entry.Mark : default;
             if (mark == previous)
                 continue;
             updated ??= new Dictionary<string, Entry>(entries, StringComparer.Ordinal);
             if (mark == default)
-                updated.Remove(photo.Name);
+                updated.Remove(photo.DisplayName);
             else
-                updated[photo.Name] = new Entry(photo.Stamp, mark);
+                updated[photo.DisplayName] = new Entry(photo.Stamp, mark);
         }
         if (updated is null)
             return;
