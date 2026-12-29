@@ -131,6 +131,7 @@ private struct ContentView: View {
     @State private var includeUnreviewed = false
     @State private var previewDetails: (id: URL, metadata: PhotoPreviewMetadata?)?
     @State private var previewRevision = 0
+    @State private var comparison: PhotoComparison?
     @State private var isFullScreen = false
     @State private var fullScreenRequest: UUID?
     @State private var mode: CleanupMode = .unmarked
@@ -183,7 +184,10 @@ private struct ContentView: View {
 
     var body: some View {
         Group {
-            if let index = fullScreenIndex {
+            if let comparison {
+                PhotoComparisonView(comparison: comparison, onStep: { self.comparison?.step($0) },
+                                    onSwap: { self.comparison?.swap() }, onClose: { self.comparison = nil })
+            } else if let index = fullScreenIndex {
                 fullScreenPreview(at: index)
             } else {
                 workspace
@@ -193,6 +197,17 @@ private struct ContentView: View {
         .task(id: sortMetadataKeys) { await loadSortMetadata() }
         .background(WindowKeyMonitor { key, isRepeat in
             guard !confirmingKeepReset else { return false }
+            if comparison != nil {
+                if let offset = photoStep(for: key) {
+                    comparison?.step(offset)
+                    return true
+                }
+                if key == 0x1B {
+                    if !isRepeat { comparison = nil }
+                    return true
+                }
+                return false
+            }
             if let offset = photoStep(for: key) {
                 guard !browsePhotos.isEmpty, reviewSheet == nil, notice == nil else { return false }
                 if !busy { step(offset) }
@@ -596,6 +611,8 @@ private struct ContentView: View {
                 .foregroundStyle(.secondary)
             Spacer()
             Menu("Для выбранных…") {
+                Button("Сравнить снимки…", action: startComparison)
+                    .disabled(targets.isEmpty || browsePhotos.count < 2 || refreshInProgress)
                 Button("Экспортировать оригиналы…") { exportSelection() }
                 Button("Сжать фото…") {
                     let photos = selectedPhotos
@@ -751,6 +768,11 @@ private struct ContentView: View {
             HStack {
                 navigationButton(-1)
                 navigationButton(1)
+                Button(action: startComparison) {
+                    Label("Сравнить снимки", systemImage: "rectangle.split.2x1").labelStyle(.iconOnly)
+                }
+                .help("Сравнить два снимка рядом")
+                .disabled(selection == nil || browsePhotos.count < 2 || refreshInProgress)
                 if let index = selectedIndex {
                     photoCounter
                     photoDetails(photos[index])
@@ -961,6 +983,11 @@ private struct ContentView: View {
         }
         .font(.body)
         .foregroundStyle(.secondary)
+    }
+
+    private func startComparison() {
+        guard !busy, !refreshInProgress, reviewSheet == nil, let selection else { return }
+        comparison = PhotoComparison(photos: browsePhotos, reference: selection, selected: listSelection.ids)
     }
 
     private func step(_ offset: Int) {
@@ -1644,6 +1671,7 @@ struct PhotoPreview: View {
     var onFullScreen: (() -> Void)? = nil
     var onDetails: ((PhotoPreviewMetadata?) -> Void)? = nil
     var onDisplayed: (() -> Void)? = nil
+    var comparisonCamera: Binding<PhotoComparisonCamera>? = nil
     @State private var image: CGImage?
     @State private var failed = false
 
@@ -1652,7 +1680,9 @@ struct PhotoPreview: View {
             Group {
                 if let image {
                     Group {
-                        if allowsZoom {
+                        if let comparisonCamera {
+                            PhotoComparisonViewport(image: image, name: photo.name, camera: comparisonCamera)
+                        } else if allowsZoom {
                             ZoomablePhoto(image: image, name: photo.name, showsControls: showsZoomControls,
                                           favoriteButton: favoriteButton, onRotate: onRotate,
                                           onInfo: onInfo, onRevealInFinder: onRevealInFinder, onFullScreen: onFullScreen)

@@ -7,6 +7,47 @@ import XCTest
 @testable import PhotoSelection
 
 final class PhotoSelectionTests: XCTestCase {
+    func testComparisonStartsWithAnotherSelectedFrameAndSkipsThePinnedReference() throws {
+        try withFolder { folder in
+            let paths = try (1...4).map { try makeFile("photo\($0).jpg", in: folder) }
+            let photos = try paths.map(Photo.init(url:))
+            var comparison = try XCTUnwrap(PhotoComparison(photos: photos, reference: paths[1],
+                                                           selected: [paths[0], paths[1]]))
+            XCTAssertEqual(comparison.candidate.id, paths[0])
+            XCTAssertFalse(comparison.canStep(-1))
+            comparison.step(1)
+            XCTAssertEqual(comparison.candidate.id, paths[2])
+            XCTAssertEqual(comparison.reference.id, paths[1])
+            comparison.swap()
+            XCTAssertEqual(comparison.reference.id, paths[2])
+            comparison.step(1)
+            comparison.step(1)
+            XCTAssertEqual(comparison.candidate.id, paths[3])
+            XCTAssertFalse(comparison.canStep(1))
+            XCTAssertEqual(PhotoComparison(photos: photos, reference: paths[3], selected: [])?.candidate.id, paths[2])
+            XCTAssertNil(PhotoComparison(photos: [photos[0]], reference: paths[0], selected: []))
+        }
+    }
+
+    func testComparisonCameraKeepsCursorAnchorAndSharesFramingAcrossAspectRatios() {
+        let viewport = CGRect(x: 0, y: 0, width: 400, height: 400)
+        let landscape = CGSize(width: 800, height: 400)
+        let portrait = CGSize(width: 400, height: 800)
+        var camera = PhotoComparisonCamera()
+
+        camera.magnify(by: 2, around: CGPoint(x: 300, y: 250), in: viewport, imageSize: landscape)
+        XCTAssertEqual(camera.imageRect(in: viewport, imageSize: landscape), CGRect(x: -300, y: -50, width: 800, height: 400))
+        XCTAssertEqual(camera.center, CGPoint(x: 0.625, y: 0.625))
+        XCTAssertEqual(camera.imageRect(in: viewport, imageSize: portrait), CGRect(x: -50, y: -300, width: 400, height: 800))
+
+        camera.pan(by: CGSize(width: 50, height: -100), in: viewport, imageSize: portrait)
+        XCTAssertEqual(camera.center, CGPoint(x: 0.5, y: 0.75))
+        XCTAssertEqual(camera.imageRect(in: viewport, imageSize: landscape).origin, CGPoint(x: -200, y: -100))
+
+        camera.magnify(by: 0.1)
+        XCTAssertEqual(camera, PhotoComparisonCamera())
+    }
+
     func testCleanupRulesProtectKeptPhotosAndExcludeUnratedPhotosFromRatingMode() throws {
         try withFolder { folder in
             let paths = try (1...4).map { try makeFile("photo\($0).jpg", in: folder) }
