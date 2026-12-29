@@ -219,6 +219,14 @@ public partial class MainWindow : Window
         e.Handled = true;
     }
 
+    private void SelectForMenu(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: PhotoRow { IsSelected: false } row })
+            SelectRow(row, ModifierKeys.None);
+    }
+
+    private void OpenReviewMenu(object sender, ContextMenuEventArgs e) => e.Handled = selectedRow is null;
+
     private void SelectRow(PhotoRow row, ModifierKeys modifiers)
     {
         var anchor = Array.IndexOf(rows, rangeAnchor);
@@ -274,11 +282,17 @@ public partial class MainWindow : Window
             new SlideshowWindow(frames, scope is "current" ? Math.Max(0, ActiveIndex) : 0) { Owner = this }.ShowDialog();
     }
 
-    private async void Cleanup(object sender, RoutedEventArgs e)
+    private async void Cleanup(object sender, RoutedEventArgs e) => await ConfirmRecycle(allRows, explicitSelection: false);
+
+    private async void RecycleSelected(object sender, RoutedEventArgs e) =>
+        await ConfirmRecycle(SelectedRows(), explicitSelection: true);
+
+    private async Task ConfirmRecycle(PhotoRow[] candidates, bool explicitSelection)
     {
-        if (folder is not { } path || review is not { } saved)
+        if (folder is not { } path || review is not { } saved || candidates.Length == 0 || !Browser.IsEnabled)
             return;
-        var dialog = new CleanupWindow(allRows.Select(row => (row.File, row.Mark)).ToArray()) { Owner = this };
+        var dialog = new CleanupWindow(candidates.Select(row => (row.File, row.Mark)).ToArray(), explicitSelection)
+            { Owner = this };
         if (dialog.ShowDialog() != true)
             return;
 
@@ -580,6 +594,9 @@ public partial class MainWindow : Window
             case Key.Escape when PreviewPane.IsVisible:
                 SetPreview(false);
                 break;
+            case Key.Delete:
+                if (!e.IsRepeat) RecycleSelected(sender, e);
+                break;
             case Key.Space when Keyboard.FocusedElement is not Button { DataContext: not PhotoRow }:
                 if (!e.IsRepeat) ToggleKeep();
                 break;
@@ -615,7 +632,8 @@ public partial class MainWindow : Window
 
     private void SetRating(object sender, RoutedEventArgs e)
     {
-        if (sender is Button { Tag: string tag } &&
+        var value = sender switch { Button button => button.Tag, MenuItem item => item.Tag, _ => null };
+        if (value is string tag &&
             int.TryParse(tag, CultureInfo.InvariantCulture, out var rating))
             ChangeMark(mark => mark with { Rating = rating });
     }

@@ -5,19 +5,22 @@
         WindowStartupLocation="CenterOwner" ShowInTaskbar="False">
     <DockPanel Margin="16">
         <StackPanel DockPanel.Dock="Top">
-            <TextBlock Text="Кадры с отметкой «Оставить» не попадут в Корзину." TextWrapping="Wrap" />
-            <Label Target="{Binding ElementName=Rule}">Выбрать кадры:</Label>
-            <ComboBox x:Name="Rule" SelectionChanged="UpdateCandidates">
-                <ComboBoxItem>Без отметки «Оставить»</ComboBoxItem>
-                <ComboBoxItem>С оценкой 1 ★</ComboBoxItem>
-                <ComboBoxItem>С оценкой до 2 ★ включительно</ComboBoxItem>
-                <ComboBoxItem>С оценкой до 3 ★ включительно</ComboBoxItem>
-                <ComboBoxItem>С оценкой до 4 ★ включительно</ComboBoxItem>
-                <ComboBoxItem>С оценкой до 5 ★ включительно</ComboBoxItem>
-            </ComboBox>
-            <CheckBox x:Name="Unreviewed" Margin="0,8" Checked="UpdateCandidates" Unchecked="UpdateCandidates">
-                Включить непросмотренные кадры
-            </CheckBox>
+            <TextBlock x:Name="Explanation" Text="Кадры с отметкой «Оставить» не попадут в Корзину."
+                       Margin="0,0,0,8" TextWrapping="Wrap" />
+            <StackPanel x:Name="RuleSelection">
+                <Label Target="{Binding ElementName=Rule}">Выбрать кадры:</Label>
+                <ComboBox x:Name="Rule" SelectionChanged="UpdateCandidates">
+                    <ComboBoxItem>Без отметки «Оставить»</ComboBoxItem>
+                    <ComboBoxItem>С оценкой 1 ★</ComboBoxItem>
+                    <ComboBoxItem>С оценкой до 2 ★ включительно</ComboBoxItem>
+                    <ComboBoxItem>С оценкой до 3 ★ включительно</ComboBoxItem>
+                    <ComboBoxItem>С оценкой до 4 ★ включительно</ComboBoxItem>
+                    <ComboBoxItem>С оценкой до 5 ★ включительно</ComboBoxItem>
+                </ComboBox>
+                <CheckBox x:Name="Unreviewed" Margin="0,8" Checked="UpdateCandidates" Unchecked="UpdateCandidates">
+                    Включить непросмотренные кадры
+                </CheckBox>
+            </StackPanel>
             <TextBlock x:Name="Summary" Margin="0,0,0,8" />
         </StackPanel>
         <StackPanel DockPanel.Dock="Bottom" Margin="0,12,0,0">
