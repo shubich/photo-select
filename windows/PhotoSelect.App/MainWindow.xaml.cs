@@ -30,6 +30,7 @@ public partial class MainWindow : Window
     private int gridColumns = 1;
     private PhotoRow? selectedRow;
     private PhotoRow? rangeAnchor;
+    private (WindowStyle Style, ResizeMode Resize, WindowState State, bool Preview)? windowed;
 
     private int ActiveIndex => Array.IndexOf(rows, selectedRow);
 
@@ -139,6 +140,8 @@ public partial class MainWindow : Window
             ? "В папке нет снимков поддерживаемых форматов."
             : "Нет снимков, подходящих под фильтры.";
         GridMessage.Visibility = rows.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (rows.Length == 0 && windowed is not null)
+            ExitFullScreen();
         if (rows.Length == 0 && PreviewPane.IsVisible)
             SetPreview(false, focusList: false);
     }
@@ -160,7 +163,7 @@ public partial class MainWindow : Window
     {
         var changed = selectedRow != row;
         selectedRow = row;
-        ReviewControls.IsEnabled = ToggleViewButton.IsEnabled = row is not null;
+        ReviewControls.IsEnabled = ToggleViewButton.IsEnabled = FullScreenButton.IsEnabled = row is not null;
         CompareButton.IsEnabled = row is not null && rows.Length >= 2;
         ExportCurrent.IsEnabled = row is not null;
         SlideshowCurrent.IsEnabled = row is not null;
@@ -260,8 +263,58 @@ public partial class MainWindow : Window
 
     private PhotoRow[] SelectedRows() => rows.Where(row => row.IsSelected).ToArray();
 
+    private PhotoRow[] ReviewRows() => windowed is not null && selectedRow is { } active ? [active] : SelectedRows();
+
     private void ToggleView(object sender, RoutedEventArgs e) =>
         SetPreview(PreviewPane.Visibility != Visibility.Visible);
+
+    private void ToggleFullScreen(object sender, RoutedEventArgs e) => ToggleFullScreen();
+
+    private void ToggleFullScreen()
+    {
+        if (windowed is not null)
+        {
+            ExitFullScreen();
+            return;
+        }
+        if (selectedRow is null)
+            return;
+
+        windowed = (WindowStyle, ResizeMode, WindowState, PreviewPane.IsVisible);
+        WindowStyle = WindowStyle.None;
+        ResizeMode = ResizeMode.NoResize;
+        WindowState = WindowState.Maximized;
+        FolderToolbar.Visibility = Filters.Visibility = Photos.Visibility = ToggleViewButton.Visibility = Visibility.Collapsed;
+        ListColumn.Width = new GridLength(0);
+        Viewer.Margin = WindowContent.Margin = new Thickness(0);
+        FullScreenButton.Content = "Выйти из полного экрана";
+        if (!PreviewPane.IsVisible)
+            SetPreview(true, focusList: false);
+        UpdateControls(selectedRow);
+        Preview.Focus();
+    }
+
+    private void ExitFullScreen()
+    {
+        if (windowed is not { } previous)
+            return;
+        windowed = null;
+        if (WindowState != previous.State)
+            WindowState = previous.State;
+        WindowStyle = previous.Style;
+        ResizeMode = previous.Resize;
+        FolderToolbar.Visibility = Filters.Visibility = Photos.Visibility = ToggleViewButton.Visibility =
+            ViewerToolbar.Visibility = ReviewControls.Visibility = Visibility.Visible;
+        ListColumn.Width = new GridLength(245);
+        Viewer.Margin = new Thickness(12, 0, 0, 0);
+        WindowContent.Margin = new Thickness(16);
+        FullScreenButton.Content = "На весь экран";
+        if (PreviewPane.IsVisible != (previous.Preview && selectedRow is not null))
+            SetPreview(previous.Preview && selectedRow is not null);
+        if (selectedRow is { } row)
+            UpdateControls(row);
+        Photos.Focus();
+    }
 
     private void Compare(object sender, RoutedEventArgs e)
     {
@@ -285,7 +338,7 @@ public partial class MainWindow : Window
     private async void Cleanup(object sender, RoutedEventArgs e) => await ConfirmRecycle(allRows, explicitSelection: false);
 
     private async void RecycleSelected(object sender, RoutedEventArgs e) =>
-        await ConfirmRecycle(SelectedRows(), explicitSelection: true);
+        await ConfirmRecycle(ReviewRows(), explicitSelection: true);
 
     private async Task ConfirmRecycle(PhotoRow[] candidates, bool explicitSelection)
     {
@@ -355,7 +408,7 @@ public partial class MainWindow : Window
             return;
         PhotoFile[] photos = item.Tag switch
         {
-            "current" => SelectedRows().Select(row => row.File).ToArray(),
+            "current" => ReviewRows().Select(row => row.File).ToArray(),
             "kept" => allRows.Where(row => row.Mark.Keep).Select(row => row.File).ToArray(),
             _ => allRows.Select(row => row.File).ToArray()
         };
@@ -496,7 +549,7 @@ public partial class MainWindow : Window
             await decoder.WaitAsync(request.Token);
             try
             {
-                var image = await Task.Run(() => PreviewImage.Read(row.File.Path), request.Token);
+                var image = await Task.Run(() => PreviewImage.Read(row.File.Path, maxEdge: 3072), request.Token);
                 request.Token.ThrowIfCancellationRequested();
                 Preview.Source = image;
                 PreviewMessage.Text = "";
@@ -540,7 +593,8 @@ public partial class MainWindow : Window
             return;
         try
         {
-            sessions.Save(new ReviewSession(path, selectedRow?.File.Name, selectedRow?.File.Stamp, PreviewPane.IsVisible));
+            sessions.Save(new ReviewSession(path, selectedRow?.File.Name, selectedRow?.File.Stamp,
+                windowed?.Preview ?? PreviewPane.IsVisible));
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
@@ -555,7 +609,7 @@ public partial class MainWindow : Window
             return;
 
         var modifiers = Keyboard.Modifiers;
-        if (modifiers == ModifierKeys.Control && e.Key == Key.A && rows.Length > 0)
+        if (windowed is null && modifiers == ModifierKeys.Control && e.Key == Key.A && rows.Length > 0)
         {
             var active = selectedRow ?? rows[0];
             Photos.SelectAll();
@@ -567,6 +621,8 @@ public partial class MainWindow : Window
             return;
         if (modifiers == ModifierKeys.Shift)
         {
+            if (windowed is not null)
+                return;
             var delta = e.Key switch
             {
                 Key.Left => -1,
@@ -590,6 +646,20 @@ public partial class MainWindow : Window
             case Key.Down: Step(PhotoGrid.IsVisible && !Photos.IsKeyboardFocusWithin ? gridColumns : 1); break;
             case Key.Enter when Keyboard.FocusedElement is not Button { DataContext: not PhotoRow }:
                 if (!e.IsRepeat && !PreviewPane.IsVisible) SetPreview(true);
+                break;
+            case Key.F11:
+                if (!e.IsRepeat) ToggleFullScreen();
+                break;
+            case Key.H when windowed is not null:
+                if (!e.IsRepeat)
+                {
+                    ViewerToolbar.Visibility = ReviewControls.Visibility =
+                        ViewerToolbar.IsVisible ? Visibility.Collapsed : Visibility.Visible;
+                    Preview.Focus();
+                }
+                break;
+            case Key.Escape when windowed is not null:
+                ExitFullScreen();
                 break;
             case Key.Escape when PreviewPane.IsVisible:
                 SetPreview(false);
@@ -625,7 +695,7 @@ public partial class MainWindow : Window
     private void ToggleKeep(object sender, RoutedEventArgs e) => ToggleKeep();
     private void ToggleKeep()
     {
-        var rows = SelectedRows();
+        var rows = ReviewRows();
         var keep = rows.Any(row => !row.Mark.Keep);
         SaveMarks(rows.Select(row => (row, row.Mark with { Keep = keep })).ToArray());
     }
@@ -640,7 +710,7 @@ public partial class MainWindow : Window
 
     private void ChangeMark(Func<PhotoMark, PhotoMark> change)
     {
-        SaveMarks(SelectedRows().Select(row => (row, change(row.Mark))).ToArray());
+        SaveMarks(ReviewRows().Select(row => (row, change(row.Mark))).ToArray());
     }
 
     private void SaveMarks((PhotoRow Row, PhotoMark Mark)[] changes, bool automatic = false)
@@ -675,7 +745,7 @@ public partial class MainWindow : Window
 
     private void UpdateControls(PhotoRow row)
     {
-        var selection = Photos.SelectedItems.Cast<PhotoRow>();
+        var selection = windowed is null ? Photos.SelectedItems.Cast<PhotoRow>() : new[] { row };
         KeepButton.Content = selection.All(photo => photo.Mark.Keep) ? "Снять «Оставить»" : "Оставить";
         RatingText.Text = selection.Any(photo => photo.Mark.Rating != row.Mark.Rating) ? "Разные оценки" :
             row.Mark.Rating == 0 ? "Без оценки" : $"Оценка: {row.Mark.Rating} ★";

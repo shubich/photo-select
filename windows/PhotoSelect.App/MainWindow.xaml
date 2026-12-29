@@ -10,8 +10,8 @@
             <Setter Property="Margin" Value="0,0,6,0" />
         </Style>
     </Window.Resources>
-    <DockPanel Margin="16" LastChildFill="True">
-        <DockPanel DockPanel.Dock="Top" Margin="0,0,0,12">
+    <DockPanel x:Name="WindowContent" Margin="16" LastChildFill="True">
+        <DockPanel x:Name="FolderToolbar" DockPanel.Dock="Top" Margin="0,0,0,12">
             <Button x:Name="OpenFolderButton" DockPanel.Dock="Left" Click="OpenFolder">Открыть папку…</Button>
             <Button x:Name="CleanupButton" DockPanel.Dock="Right" Click="Cleanup" IsEnabled="False">Очистка…</Button>
             <Menu x:Name="ExportMenu" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="0,0,6,0" IsEnabled="False">
@@ -69,7 +69,7 @@
                 </ContextMenu>
             </Grid.ContextMenu>
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="245" />
+                <ColumnDefinition x:Name="ListColumn" Width="245" />
                 <ColumnDefinition Width="*" />
             </Grid.ColumnDefinitions>
             <local:PhotoList x:Name="Photos" AutomationProperties.Name="Снимки" SelectionChanged="SelectPhoto"
@@ -90,8 +90,8 @@
                     </DataTemplate>
                 </ListBox.ItemTemplate>
             </local:PhotoList>
-            <DockPanel Grid.Column="1" Margin="12,0,0,0">
-                <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+            <DockPanel x:Name="Viewer" Grid.Column="1" Margin="12,0,0,0">
+                <DockPanel x:Name="ViewerToolbar" DockPanel.Dock="Top" Margin="0,0,0,8">
                     <Button x:Name="ToggleViewButton" DockPanel.Dock="Left" Click="ToggleView" IsEnabled="False">
                         Открыть превью
                     </Button>
@@ -106,6 +106,8 @@
                             <MenuItem Header="Вся папка…" Click="Slideshow" />
                         </MenuItem>
                     </Menu>
+                    <Button x:Name="FullScreenButton" DockPanel.Dock="Left" Click="ToggleFullScreen"
+                            IsEnabled="False" Content="На весь экран" ToolTip="F11" />
                     <TextBlock x:Name="PhotoTitle" VerticalAlignment="Center" FontWeight="SemiBold"
                                TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
                 </DockPanel>
@@ -174,7 +176,7 @@
                                IsHitTestVisible="False" Margin="12" HorizontalAlignment="Center" VerticalAlignment="Center" />
                     <Border x:Name="PreviewPane" Background="#202020" Visibility="Collapsed">
                         <Grid>
-                            <Image x:Name="Preview" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality" />
+                            <local:ZoomPreview x:Name="Preview" Focusable="True" />
                             <TextBlock x:Name="PreviewMessage"
                                        Foreground="White" TextWrapping="Wrap" TextAlignment="Center"
                                        VerticalAlignment="Center" HorizontalAlignment="Center" Margin="16" />
