@@ -76,6 +76,7 @@ public partial class MainWindow : Window
         var row = Photos.SelectedItem as PhotoRow;
         selectedRow = row;
         ReviewControls.IsEnabled = ToggleViewButton.IsEnabled = row is not null;
+        CompareButton.IsEnabled = row is not null && rows.Length >= 2;
         PhotoTitle.Text = row?.File.Name ?? "";
         if (row is not null)
         {
@@ -132,6 +133,14 @@ public partial class MainWindow : Window
 
     private void ToggleView(object sender, RoutedEventArgs e) =>
         SetPreview(PreviewPane.Visibility != Visibility.Visible);
+
+    private void Compare(object sender, RoutedEventArgs e)
+    {
+        if (Photos.SelectedIndex < 0 || rows.Length < 2)
+            return;
+        var photos = new PhotoComparison(rows.Select(row => row.File).ToArray(), Photos.SelectedIndex);
+        new ComparisonWindow(photos) { Owner = this }.ShowDialog();
+    }
 
     private void SetPreview(bool visible)
     {

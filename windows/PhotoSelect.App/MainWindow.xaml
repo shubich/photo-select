@@ -45,6 +45,9 @@
                     <Button x:Name="ToggleViewButton" DockPanel.Dock="Left" Click="ToggleView" IsEnabled="False">
                         Открыть превью
                     </Button>
+                    <Button x:Name="CompareButton" DockPanel.Dock="Left" Click="Compare" IsEnabled="False">
+                        Сравнить…
+                    </Button>
                     <TextBlock x:Name="PhotoTitle" VerticalAlignment="Center" FontWeight="SemiBold"
                                TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
                 </DockPanel>
