@@ -1445,6 +1445,53 @@ final class PhotoSelectionTests: XCTestCase {
         }
     }
 
+    func testDuplicatePolicyPrefersUniqueRatingButRespectsKeepMarks() throws {
+        try withFolder { folder in
+            var first = try Photo(url: makeFile("first.jpg", in: folder))
+            var second = try Photo(url: makeFile("second.jpg", in: folder))
+            let policy = DuplicateKeepPolicy.rating
+            XCTAssertEqual(policy.recommend(in: PhotoGroup(photos: [first, second])), .noMatch)
+            second.rating = 4
+            XCTAssertEqual(policy.recommend(in: PhotoGroup(photos: [first, second])), .preferred(second.id))
+            first.rating = 4
+            XCTAssertEqual(policy.recommend(in: PhotoGroup(photos: [first, second])), .tied)
+            first.keep = true
+            second.rating = 5
+            XCTAssertEqual(policy.recommend(in: PhotoGroup(photos: [first, second])), .protected)
+        }
+    }
+
+    func testDuplicatePolicyUsesPixelAreaAndDetectsRAWByContent() throws {
+        try withFolder { folder in
+            let wide = try Photo(url: makeImage("wide.png", in: folder, offset: 0, width: 256, height: 80))
+            let large = try Photo(url: makeImage("large.dng", in: folder, offset: 0, width: 160, height: 160))
+            let group = PhotoGroup(photos: [wide, large])
+            let metadata = Dictionary(uniqueKeysWithValues: group.photos.map {
+                (PhotoSortMetadata.Key($0), PhotoSortMetadata(photo: $0))
+            })
+            XCTAssertEqual(DuplicateKeepPolicy.resolution.recommend(in: group, metadata: metadata), .preferred(large.id))
+            XCTAssertEqual(DuplicateKeepPolicy.resolution.recommend(in: group), .noMatch)
+            XCTAssertEqual(DuplicateKeepPolicy.raw.recommend(in: group, metadata: metadata), .noMatch)
+        }
+    }
+
+    func testDuplicatePolicyPrefersFolderDescendantsWithoutMatchingSiblingPrefixes() throws {
+        try withFolder { folder in
+            let archive = folder.appendingPathComponent("Archive", isDirectory: true)
+            let nested = archive.appendingPathComponent("2026", isDirectory: true)
+            let sibling = folder.appendingPathComponent("Archive old", isDirectory: true)
+            for directory in [nested, sibling] {
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            }
+            let accepted = try Photo(url: makeFile("photo.jpg", in: nested))
+            let outside = try Photo(url: makeFile("photo.jpg", in: sibling))
+            let group = PhotoGroup(photos: [outside, accepted])
+            XCTAssertEqual(DuplicateKeepPolicy.folder.recommend(in: group, preferredFolder: archive), .preferred(accepted.id))
+            XCTAssertEqual(DuplicateKeepPolicy.folder.recommend(in: group, preferredFolder: folder), .tied)
+            XCTAssertEqual(DuplicateKeepPolicy.folder.recommend(in: group), .noMatch)
+        }
+    }
+
     func testGroupCleanupRequiresSurvivorsAndRespectsExistingKeepMarks() throws {
         try withFolder { folder in
             let urls = try (1...4).map { try makeFile("photo\($0).jpg", in: folder) }

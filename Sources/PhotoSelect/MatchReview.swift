@@ -20,6 +20,9 @@ struct MatchReview: View {
     @State private var groupFailure: String?
     @State private var journalWarning: String?
     @State private var movedSummary = PhotoStorageSummary()
+    @State private var keepPolicy: DuplicateKeepPolicy = .rating
+    @State private var preferredFolder: URL?
+    @State private var metadata: [PhotoSortMetadata.Key: PhotoSortMetadata] = [:]
 
     var body: some View {
         content.interactiveDismissDisabled(cleaningGroup || comparison != nil)
@@ -39,7 +42,8 @@ struct MatchReview: View {
             enlargedPreview(partiallyCleanedGroup ?? result.groups[groupIndex], at: enlargedIndex)
         } else if let comparison {
             PhotoComparisonView(comparison: comparison, onStep: { self.comparison?.step($0) },
-                                onSwap: { self.comparison?.swap() }, onClose: { self.comparison = nil })
+                                onSwap: { self.comparison?.swap() }, onClose: { self.comparison = nil },
+                                showsQuality: kind == .similar)
                 .frame(width: 1040, height: 640)
                 .background(WindowKeyMonitor { key, isRepeat in
                     if let direction = photoStep(for: key) {
@@ -84,7 +88,7 @@ struct MatchReview: View {
                 }
             }
             .padding(20)
-            .frame(width: showsSummary ? 460 : 760, height: showsSummary ? nil : 550)
+            .frame(width: showsSummary ? 460 : 760, height: showsSummary ? nil : kind == .similar ? 550 : 620)
         }
     }
 
@@ -122,11 +126,29 @@ struct MatchReview: View {
 
     private func groupContent(_ group: PhotoGroup, id: URL) -> some View {
         let protected = group.protectedIDs
-        let kept = selection ?? group.initialSelection(for: kind)
+        let metadataKeys = kind != .similar && keepPolicy.needsMetadata && protected.isEmpty
+            ? group.photos.map(PhotoSortMetadata.Key.init) : []
+        let waiting = metadataKeys.contains { metadata[$0] == nil }
+        let recommendation = kind == .similar || waiting ? nil
+            : keepPolicy.recommend(in: group, metadata: metadata, preferredFolder: preferredFolder)
+        let recommendedID: URL?
+        if case .preferred(let id) = recommendation { recommendedID = id } else { recommendedID = nil }
+        let defaultKept: Set<URL>
+        if kind == .duplicates && protected.isEmpty {
+            if let recommendedID { defaultKept = [recommendedID] }
+            else { defaultKept = keepPolicy == .rating ? group.initialSelection(for: kind) : [] }
+        } else {
+            defaultKept = protected
+        }
+        let kept = selection ?? defaultKept
         let batch = group.cleanup(keeping: kept, for: kind)
+        let showFolders = Set(group.photos.map { $0.url.deletingLastPathComponent() }).count > 1
         return VStack(alignment: .leading, spacing: 12) {
             Text(instructions)
                 .fixedSize(horizontal: false, vertical: true)
+            if kind != .similar {
+                policyControls(recommendation, in: group, kept: kept)
+            }
             if let groupFailure {
                 DisclosureGroup("Не все снимки группы удалось переместить") {
                     ScrollView {
@@ -148,7 +170,8 @@ struct MatchReview: View {
                     ForEach(group.photos.indices, id: \.self) { index in
                         let photo = group.photos[index]
                         VStack(alignment: .trailing, spacing: 4) {
-                            card(photo, kept: kept.contains(photo.id), protected: protected.contains(photo.id)) {
+                            card(photo, kept: kept.contains(photo.id), protected: protected.contains(photo.id),
+                                 recommended: photo.id == recommendedID, showFolder: showFolders) {
                                 var updated = kept
                                 if kind == .duplicates {
                                     updated = [photo.id]
@@ -193,6 +216,108 @@ struct MatchReview: View {
                 .disabled(batch == nil)
             }
         }
+        .task(id: metadataKeys) { await loadMetadata(metadataKeys) }
+    }
+
+    private func policyControls(_ recommendation: DuplicateKeepPolicy.Recommendation?, in group: PhotoGroup,
+                                kept: Set<URL>) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Picker("Предпочитать", selection: $keepPolicy) {
+                    Text("Высокую оценку").tag(DuplicateKeepPolicy.rating)
+                    Text("Большее разрешение").tag(DuplicateKeepPolicy.resolution)
+                    Text("Формат RAW").tag(DuplicateKeepPolicy.raw)
+                    Text("Копию из папки").tag(DuplicateKeepPolicy.folder)
+                }
+                .fixedSize()
+                if keepPolicy == .folder {
+                    Button("Выбрать папку…") { choosePreferredFolder(near: group.photos[0].url) }
+                    if let preferredFolder {
+                        Text(preferredFolder.path).lineLimit(1).truncationMode(.middle).help(preferredFolder.path)
+                    }
+                }
+            }
+            HStack {
+                if case .preferred(let id) = recommendation, let photo = group.photos.first(where: { $0.id == id }) {
+                    Text("Рекомендация: \(photo.name) — \(reason(for: photo)).")
+                        .lineLimit(2)
+                        .help(photo.url.path)
+                    if !kept.contains(id) {
+                        Spacer(minLength: 4)
+                        Button("Оставить эту копию") {
+                            selection = kind == .duplicates ? [id] : kept.union([id])
+                        }
+                    }
+                } else {
+                    Text(recommendationStatus(recommendation))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .foregroundStyle(.secondary)
+        }
+    }
+
+    private func reason(for photo: Photo) -> String {
+        switch keepPolicy {
+        case .rating: return "самая высокая оценка (\(photo.rating ?? 0) ★)"
+        case .resolution:
+            let pixels = metadata[.init(photo)]?.pixelCount?.formatted() ?? "—"
+            return "наибольшее разрешение (\(pixels) пикселей)"
+        case .raw: return "формат RAW"
+        case .folder: return "находится в выбранной папке или её подпапке"
+        }
+    }
+
+    private func recommendationStatus(_ recommendation: DuplicateKeepPolicy.Recommendation?) -> String {
+        if kind == .duplicates && keepPolicy == .rating && (recommendation == .tied || recommendation == .noMatch) {
+            return "Оценки не выделяют одну копию. По умолчанию отмечена первая из лучших."
+        }
+        switch recommendation {
+        case nil: return "Читаем форматы и размеры снимков…"
+        case .protected: return "В группе уже есть защищённые снимки с пометкой «Оставить»."
+        case .tied: return "Правилу одинаково подходят несколько копий. Выберите вручную."
+        case .noMatch:
+            switch keepPolicy {
+            case .rating: return "В группе нет оценок."
+            case .resolution: return "Не удалось прочитать разрешение всех копий."
+            case .raw: return "В группе нет распознанных RAW-файлов."
+            case .folder:
+                return preferredFolder == nil ? "Выберите папку, где хотите оставить копию."
+                    : "В выбранной папке и её подпапках нет копий из этой группы."
+            }
+        case .preferred: return "Рекомендованная копия больше недоступна."
+        }
+    }
+
+    private func choosePreferredFolder(near photoURL: URL) {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Выбрать"
+        panel.directoryURL = preferredFolder ?? photoURL.deletingLastPathComponent()
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        preferredFolder = url
+    }
+
+    private func loadMetadata(_ keys: [PhotoSortMetadata.Key]) async {
+        let missing = keys.filter { metadata[$0] == nil }
+        guard !missing.isEmpty else { return }
+        let worker = Task.detached(priority: .userInitiated) {
+            var results: [PhotoSortMetadata.Key: PhotoSortMetadata] = [:]
+            for key in missing {
+                guard !Task.isCancelled else { break }
+                results[key] = PhotoSortMetadata(photo: key.photo)
+            }
+            return results
+        }
+        let loaded = await withTaskCancellationHandler {
+            await worker.value
+        } onCancel: {
+            worker.cancel()
+        }
+        guard !Task.isCancelled else { return }
+        metadata.merge(loaded) { _, new in new }
     }
 
     private func confirm(_ plan: CleanupPlan, destination: PhotoRemovalDestination) {
@@ -209,6 +334,7 @@ struct MatchReview: View {
                 advanceGroup()
             } else {
                 partiallyCleanedGroup = group.removingMovedPhotos(cleanup.moved)
+                selection = Set(plan.batches.flatMap(\.retained).map(\.id))
                 groupFailure = cleanup.failureMessage
             }
         }
@@ -240,12 +366,26 @@ struct MatchReview: View {
         }
     }
 
-    private func card(_ photo: Photo, kept: Bool, protected: Bool, toggle: @escaping () -> Void) -> some View {
+    private func card(_ photo: Photo, kept: Bool, protected: Bool, recommended: Bool, showFolder: Bool,
+                      toggle: @escaping () -> Void) -> some View {
         Button(action: toggle) {
             VStack(alignment: .leading, spacing: 6) {
                 PhotoPreview(photo: photo, maxPixels: 800, showsName: false)
                     .frame(height: 170)
                 Text(photo.name).lineLimit(1).truncationMode(.middle)
+                if showFolder {
+                    Text(photo.url.deletingLastPathComponent().path)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .help(photo.url.path)
+                }
+                if recommended {
+                    Label("Рекомендуем", systemImage: "star")
+                        .font(.caption)
+                        .foregroundStyle(Color.accentColor)
+                }
                 HStack {
                     Label(protected ? "Защищено" : kept ? "Оставить" : "Не выбрано",
                           systemImage: protected ? "lock" : kept ? "checkmark.circle.fill" : "circle")

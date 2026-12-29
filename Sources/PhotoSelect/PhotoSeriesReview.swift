@@ -82,11 +82,7 @@ struct PhotoSeriesReview: View {
                                          removeButton: PhotoRemoveButton(canRemove: canRemove, action: requestRemoval))
                                 .id(entry.id)
                             Text(entry.photo.name).font(.headline).lineLimit(1).truncationMode(.middle)
-                            Text("Резкость: \(percent(entry.sharpness)) · Экспозиция: \(percent(entry.exposure))")
-                            Text(entry.blur.map { "Признаки смаза: \(level($0))." }
-                                 ?? "Признаки смаза: недостаточно контуров для оценки.")
-                            Text("Почти чёрные участки: \(percent(entry.darkFraction)) · Почти белые: \(percent(entry.brightFraction))")
-                                .foregroundStyle(.secondary)
+                            PhotoQualityDetails(entry: entry)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                     } else {
@@ -173,6 +169,20 @@ struct PhotoSeriesReview: View {
         }
         guard !reasons.isEmpty else { return "Кадр лидирует по совокупности признаков." }
         return "Преимущества перед следующим кадром: \(reasons.joined(separator: ", "))."
+    }
+}
+
+struct PhotoQualityDetails: View {
+    let entry: PhotoSeriesQuality.Entry
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Резкость: \(percent(entry.sharpness)) · Экспозиция: \(percent(entry.exposure))")
+            Text(entry.blur.map { "Признаки смаза: \(level($0))." }
+                 ?? "Признаки смаза: недостаточно контуров для оценки.")
+            Text("Почти чёрные участки: \(percent(entry.darkFraction)) · Почти белые: \(percent(entry.brightFraction))")
+                .foregroundStyle(.secondary)
+        }
     }
 
     private func percent(_ value: Double) -> String {

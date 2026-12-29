@@ -7,6 +7,7 @@ struct PhotoComparisonView: View {
     let onStep: (Int) -> Void
     let onSwap: () -> Void
     let onClose: () -> Void
+    var showsQuality = false
     @State private var camera = PhotoComparisonCamera()
 
     var body: some View {
@@ -57,6 +58,11 @@ struct PhotoComparisonView: View {
             PhotoPreview(photo: photo, maxPixels: 3200, showsName: false, comparisonCamera: $camera)
                 .id(photo.id)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+            if showsQuality {
+                ComparisonQualityDetails(photo: photo)
+                    .font(.callout)
+                    .frame(maxWidth: .infinity, minHeight: 58, alignment: .topLeading)
+            }
         }
         .frame(minWidth: 0, maxWidth: .infinity)
     }
@@ -77,6 +83,40 @@ struct PhotoComparisonView: View {
         }
         .help(title)
         .disabled(!comparison.canStep(direction))
+    }
+}
+
+private struct ComparisonQualityDetails: View {
+    let photo: Photo
+    @State private var analysis: (key: PhotoSortMetadata.Key, result: Result<PhotoSeriesQuality.Entry, Error>)?
+
+    var body: some View {
+        let key = PhotoSortMetadata.Key(photo)
+        Group {
+            if let analysis, analysis.key == key {
+                switch analysis.result {
+                case .success(let entry):
+                    PhotoQualityDetails(entry: entry)
+                case .failure(let error):
+                    Text("Не удалось оценить качество: \(error.localizedDescription)")
+                        .foregroundStyle(.secondary)
+                }
+            } else {
+                ProgressView("Оцениваем качество…")
+                    .controlSize(.small)
+            }
+        }
+        .task(id: key) {
+            guard analysis?.key != key else { return }
+            let worker = Task.detached(priority: .userInitiated) { try PhotoSeriesQuality.measure(key.photo) }
+            let result = await withTaskCancellationHandler {
+                await worker.result
+            } onCancel: {
+                worker.cancel()
+            }
+            guard !Task.isCancelled else { return }
+            analysis = (key, result)
+        }
     }
 }
 

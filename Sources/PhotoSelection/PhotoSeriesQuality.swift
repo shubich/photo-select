@@ -34,7 +34,7 @@ package struct PhotoSeriesQuality: Sendable {
         for (offset, photo) in photos.enumerated() {
             try Task.checkCancellation()
             do {
-                let entry = try autoreleasepool { try measure(photo) }
+                let entry = try measure(photo)
                 entries.append((offset, entry))
             } catch is CancellationError {
                 throw CancellationError()
@@ -49,7 +49,12 @@ package struct PhotoSeriesQuality: Sendable {
         return Self(ranked: ranked, failures: failures)
     }
 
-    private static func measure(_ photo: Photo) throws -> Entry {
+    package static func measure(_ photo: Photo) throws -> Entry {
+        try autoreleasepool { try measureImage(photo) }
+    }
+
+    private static func measureImage(_ photo: Photo) throws -> Entry {
+        try Task.checkCancellation()
         try photo.verifyUnchanged()
         guard let source = CGImageSourceCreateWithURL(photo.url as CFURL, nil) else { throw AnalysisError.unreadable }
         let index = CGImageSourceGetPrimaryImageIndex(source)

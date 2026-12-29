@@ -57,6 +57,7 @@ public struct PhotoSortMetadata: Sendable {
 
     public let captureDate: Date?
     public let pixelCount: UInt64?
+    public let isRAW: Bool
     let searchFields: [String]
 
     public init(photo: Photo) {
@@ -76,9 +77,11 @@ public struct PhotoSortMetadata: Sendable {
             exif?[kCGImagePropertyExifLensModel as String] as? String,
             date?.ISO8601Format(.iso8601.year().month().day().dateSeparator(.dash)),
         ].compactMap { $0 }
-        if let identifier = source.flatMap(CGImageSourceGetType), let type = UTType(identifier as String) {
+        let type = source.flatMap(CGImageSourceGetType).flatMap { UTType($0 as String) }
+        isRAW = type?.conforms(to: .rawImage) == true
+        if let type {
             fields.append(contentsOf: type.tags[.filenameExtension] ?? [])
-            if type.conforms(to: .rawImage) { fields.append("RAW") }
+            if isRAW { fields.append("RAW") }
         }
         searchFields = fields
         if let width = properties?[kCGImagePropertyPixelWidth as String] as? UInt64, width > 0,
