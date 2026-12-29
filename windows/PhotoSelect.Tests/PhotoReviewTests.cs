@@ -64,15 +64,33 @@ public sealed class PhotoReviewTests : IDisposable
         var folder = fixture.CreateSubdirectory("photos");
         Write(folder, "frame.jpg");
         var original = Assert.Single(PhotoFolder.Read(folder.FullName));
+        Assert.True(PhotoFolder.IsUnchanged(original));
         var store = new ReviewStore(Path.Combine(fixture.FullName, "reviews"));
         store.Open(folder.FullName).Save(original, new PhotoMark(Keep: true, Rating: 5));
 
         File.WriteAllText(original.Path, "different content");
         var updated = Assert.Single(PhotoFolder.Read(folder.FullName));
 
+        Assert.False(PhotoFolder.IsUnchanged(original));
+        Assert.True(PhotoFolder.IsUnchanged(updated));
         Assert.Equal(default(PhotoMark), store.Open(folder.FullName).Get(updated));
         store.Open(folder.FullName).Save(updated, new PhotoMark(Keep: false, Rating: 2));
         Assert.Equal(new PhotoMark(Keep: false, Rating: 2), store.Open(folder.FullName).Get(updated));
+    }
+
+    [Theory]
+    [InlineData(true, 1, true, 0, true, false)]
+    [InlineData(true, 1, true, 2, true, false)]
+    [InlineData(false, 0, false, 0, false, false)]
+    [InlineData(false, 0, false, 0, true, true)]
+    [InlineData(false, 0, true, 0, false, true)]
+    [InlineData(false, 0, true, 2, true, false)]
+    [InlineData(false, 2, false, 2, false, true)]
+    [InlineData(false, 3, true, 2, true, false)]
+    public void CleanupProtectsKeptPhotosAndUsesTheSelectedRule(
+        bool keep, int rating, bool reviewed, int maximum, bool includeUnreviewed, bool expected)
+    {
+        Assert.Equal(expected, CleanupRule.Matches(new PhotoMark(keep, rating, reviewed), maximum, includeUnreviewed));
     }
 
     public void Dispose() => fixture.Delete(recursive: true);

@@ -1,10 +1,12 @@
 using System.ComponentModel;
 using System.Globalization;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Threading;
 using Microsoft.Win32;
 using PhotoSelect.Core;
@@ -34,7 +36,7 @@ public partial class MainWindow : Window
         if (dialog.ShowDialog(this) != true)
             return;
 
-        OpenFolderButton.IsEnabled = Browser.IsEnabled = false;
+        OpenFolderButton.IsEnabled = Browser.IsEnabled = CleanupButton.IsEnabled = false;
         Status.Text = "Читаем папку…";
         try
         {
@@ -53,6 +55,7 @@ public partial class MainWindow : Window
         finally
         {
             OpenFolderButton.IsEnabled = Browser.IsEnabled = true;
+            CleanupButton.IsEnabled = rows.Length > 0;
             if (selectedRow is not null)
                 Photos.Focus();
         }
@@ -140,6 +143,71 @@ public partial class MainWindow : Window
             return;
         var photos = new PhotoComparison(rows.Select(row => row.File).ToArray(), Photos.SelectedIndex);
         new ComparisonWindow(photos) { Owner = this }.ShowDialog();
+    }
+
+    private async void Cleanup(object sender, RoutedEventArgs e)
+    {
+        if (folder is not { } path || review is not { } saved)
+            return;
+        var dialog = new CleanupWindow(rows.Select(row => (row.File, row.Mark)).ToArray()) { Owner = this };
+        if (dialog.ShowDialog() != true)
+            return;
+
+        var selection = Photos.SelectedIndex;
+        var moved = new HashSet<string>(StringComparer.Ordinal);
+        var errors = new List<string>();
+        var canceled = false;
+        OpenFolderButton.IsEnabled = Browser.IsEnabled = CleanupButton.IsEnabled = false;
+        previewLoad?.Cancel();
+        try
+        {
+            var owner = new WindowInteropHelper(this).Handle;
+            foreach (var photo in dialog.Pending)
+            {
+                try
+                {
+                    if (!RecycleBin.Move(photo, owner))
+                    {
+                        canceled = true;
+                        break;
+                    }
+                    moved.Add(photo.Path);
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or COMException)
+                {
+                    errors.Add($"{photo.Name}: {error.Message}");
+                }
+            }
+
+            var nextPath = rows.Skip(Math.Max(0, selection)).Concat(rows.Take(Math.Max(0, selection)).Reverse())
+                .FirstOrDefault(row => !moved.Contains(row.File.Path))?.File.Path;
+            try
+            {
+                var files = await Task.Run(() => PhotoFolder.Read(path));
+                ShowRows(files.Select(file => new PhotoRow(file, saved.Get(file))).ToArray(), nextPath);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                ShowRows(rows.Where(row => !moved.Contains(row.File.Path)).ToArray(), nextPath);
+                errors.Add($"Не удалось обновить папку: {error.Message}");
+            }
+
+            var size = FileSize.Display(dialog.Pending.Where(photo => moved.Contains(photo.Path)).Sum(photo => photo.Stamp.Length));
+            Status.Text = $"Перемещено в Корзину: {moved.Count} · {size}" + (canceled ? " · Операция отменена" : "");
+            if (errors.Count > 0)
+            {
+                Status.Text += $" · Ошибок: {errors.Count}";
+                var details = string.Join("\n", errors.Take(10));
+                if (errors.Count > 10)
+                    details += $"\n… ещё ошибок: {errors.Count - 10}";
+                MessageBox.Show(this, details, "Не удалось завершить очистку", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+        }
+        finally
+        {
+            OpenFolderButton.IsEnabled = Browser.IsEnabled = true;
+            CleanupButton.IsEnabled = rows.Length > 0;
+        }
     }
 
     private void SetPreview(bool visible)

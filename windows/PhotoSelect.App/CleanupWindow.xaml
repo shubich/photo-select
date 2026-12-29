@@ -1,0 +1,34 @@
+<Window x:Class="PhotoSelect.App.CleanupWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Очистка папки" Width="600" Height="490" MinWidth="450" MinHeight="365"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False">
+    <DockPanel Margin="16">
+        <StackPanel DockPanel.Dock="Top">
+            <TextBlock Text="Кадры с отметкой «Оставить» не попадут в Корзину." TextWrapping="Wrap" />
+            <Label Target="{Binding ElementName=Rule}">Выбрать кадры:</Label>
+            <ComboBox x:Name="Rule" SelectionChanged="UpdateCandidates">
+                <ComboBoxItem>Без отметки «Оставить»</ComboBoxItem>
+                <ComboBoxItem>С оценкой 1 ★</ComboBoxItem>
+                <ComboBoxItem>С оценкой до 2 ★ включительно</ComboBoxItem>
+                <ComboBoxItem>С оценкой до 3 ★ включительно</ComboBoxItem>
+                <ComboBoxItem>С оценкой до 4 ★ включительно</ComboBoxItem>
+                <ComboBoxItem>С оценкой до 5 ★ включительно</ComboBoxItem>
+            </ComboBox>
+            <CheckBox x:Name="Unreviewed" Margin="0,8" Checked="UpdateCandidates" Unchecked="UpdateCandidates">
+                Включить непросмотренные кадры
+            </CheckBox>
+            <TextBlock x:Name="Summary" Margin="0,0,0,8" />
+        </StackPanel>
+        <StackPanel DockPanel.Dock="Bottom" Margin="0,12,0,0">
+            <TextBlock Text="Если Windows предложит удалить файлы навсегда, отмените системную операцию."
+                       TextWrapping="Wrap" Margin="0,0,0,8" />
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                <Button IsCancel="True" Padding="12,5" Margin="0,0,8,0">Отмена</Button>
+                <Button x:Name="ConfirmButton" Click="Confirm" Padding="12,5">Переместить в Корзину</Button>
+            </StackPanel>
+        </StackPanel>
+        <ListBox x:Name="Candidates" AutomationProperties.Name="Снимки для переноса"
+                 VirtualizingPanel.VirtualizationMode="Recycling" />
+    </DockPanel>
+</Window>
