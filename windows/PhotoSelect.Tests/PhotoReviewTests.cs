@@ -152,6 +152,30 @@ public sealed class PhotoReviewTests : IDisposable
             () => ExactDuplicates.FindAsync([], new CancellationToken(canceled: true)));
     }
 
+    [Fact]
+    public void SessionRestoresOnlyTheLatestSavedFolderAndFrame()
+    {
+        var directory = Path.Combine(fixture.FullName, "session-data");
+        var store = new SessionStore(directory);
+        Assert.Null(store.Read());
+        store.Save(new ReviewSession(fixture.FullName, null, null, false));
+        var last = new ReviewSession(fixture.CreateSubdirectory("другая папка").FullName, "снимок.jpg",
+            new PhotoStamp(3, 4, 5), true);
+
+        store.Save(last);
+
+        Assert.Equal(last, new SessionStore(directory).Read());
+    }
+
+    [Fact]
+    public void SessionRejectsRelativeFolderPaths()
+    {
+        var store = new SessionStore(fixture.FullName);
+        store.Save(new ReviewSession("relative", null, null, false));
+
+        Assert.Throws<InvalidDataException>(() => store.Read());
+    }
+
     public void Dispose() => fixture.Delete(recursive: true);
 
     private static void Write(DirectoryInfo folder, string name) =>

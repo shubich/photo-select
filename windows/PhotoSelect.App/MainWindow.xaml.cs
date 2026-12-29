@@ -15,8 +15,10 @@ namespace PhotoSelect.App;
 
 public partial class MainWindow : Window
 {
-    private readonly ReviewStore store = new(Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PhotoSelect", "Reviews"));
+    private static readonly string DataDirectory = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PhotoSelect");
+    private readonly ReviewStore store = new(Path.Combine(DataDirectory, "Reviews"));
+    private readonly SessionStore sessions = new(DataDirectory);
     private readonly SemaphoreSlim decoder = new(1);
     private FolderReview? review;
     private string? folder;
@@ -30,6 +32,12 @@ public partial class MainWindow : Window
 
     public MainWindow() => InitializeComponent();
 
+    private async void RestoreSession(object sender, RoutedEventArgs e)
+    {
+        Loaded -= RestoreSession;
+        await LoadFolderAsync(null);
+    }
+
     private async void OpenFolder(object sender, RoutedEventArgs e)
     {
         var dialog = new OpenFolderDialog { Title = "Выберите папку с фотографиями" };
@@ -38,21 +46,36 @@ public partial class MainWindow : Window
         if (dialog.ShowDialog(this) != true)
             return;
 
+        await LoadFolderAsync(dialog.FolderName);
+    }
+
+    private async Task LoadFolderAsync(string? chosenPath)
+    {
         SetBusy(true);
-        Status.Text = "Читаем папку…";
+        Status.Text = chosenPath is null ? "Открываем последнюю сессию…" : "Читаем папку…";
         try
         {
-            var path = dialog.FolderName;
+            var session = chosenPath is null ? await Task.Run(sessions.Read) : null;
+            if ((chosenPath ?? session?.Folder) is not { } path)
+            {
+                Status.Text = "";
+                return;
+            }
             var (files, saved) = await Task.Run(() => (PhotoFolder.Read(path), store.Open(path)));
             folder = FolderPath.Text = path;
             review = saved;
             SetPreview(false);
-            ShowRows(files.Select(file => new PhotoRow(file, saved.Get(file))).ToArray());
+            var lastFrame = session is null ? null :
+                files.FirstOrDefault(file => file.Name == session.PhotoName && file.Stamp == session.Stamp);
+            ShowRows(files.Select(file => new PhotoRow(file, saved.Get(file))).ToArray(), lastFrame?.Path);
+            if (lastFrame is not null && session?.Preview == true)
+                SetPreview(true);
             Status.Text = $"Снимков: {files.Length} · Enter — превью · Esc — сетка · пробел — оставить · 1–5 — оценка";
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
         {
-            Status.Text = $"Не удалось открыть папку или прочитать её отметки: {error.Message}";
+            var action = chosenPath is null ? "восстановить последнюю сессию" : "открыть папку или прочитать её отметки";
+            Status.Text = $"Не удалось {action}: {error.Message}";
         }
         finally
         {
@@ -412,6 +435,22 @@ public partial class MainWindow : Window
         previewLoad?.Cancel();
         duplicateSearch?.Cancel();
         base.OnClosed(e);
+    }
+
+    protected override void OnClosing(CancelEventArgs e)
+    {
+        base.OnClosing(e);
+        if (e.Cancel || folder is not { } path)
+            return;
+        try
+        {
+            sessions.Save(new ReviewSession(path, selectedRow?.File.Name, selectedRow?.File.Stamp, PreviewPane.IsVisible));
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            MessageBox.Show(this, $"Не удалось сохранить последнюю сессию: {error.Message}",
+                "Фотоотбор", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
     }
 
     private void HandleKey(object sender, KeyEventArgs e)

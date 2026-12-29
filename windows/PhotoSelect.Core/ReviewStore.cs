@@ -60,20 +60,7 @@ public sealed class FolderReview
         else
             updated[photo.Name] = new Entry(photo.Stamp, mark);
 
-        var directory = Path.GetDirectoryName(path)!;
-        Directory.CreateDirectory(directory);
-        var pending = Path.Combine(directory, Path.GetRandomFileName());
-        var stream = new FileStream(pending, FileMode.CreateNew, FileAccess.Write);
-        try
-        {
-            using (stream)
-                JsonSerializer.Serialize(stream, updated);
-            File.Move(pending, path, overwrite: true);
-        }
-        finally
-        {
-            File.Delete(pending);
-        }
+        AtomicJson.Write(path, updated);
         entries = updated;
     }
 }
