@@ -20,9 +20,14 @@ struct PhotoSelectApp: App {
                 .frame(minWidth: 1130, minHeight: 500)
         }
         .defaultSize(width: 1150, height: 700)
-        .commands { PhotoShortcutHelpCommands() }
+        .commands { PhotoAppCommands() }
 
-        Window("Все горячие клавиши", id: PhotoShortcutHelpCommands.windowID) {
+        Window("Руководство по «Фотоотбору»", id: PhotoAppCommands.guideWindowID) {
+            PhotoGuideView()
+        }
+        .defaultSize(width: 570, height: 510)
+
+        Window("Все горячие клавиши", id: PhotoAppCommands.shortcutsWindowID) {
             PhotoShortcutsView(mode: shortcutMode)
         }
         .defaultSize(width: 520, height: 465)

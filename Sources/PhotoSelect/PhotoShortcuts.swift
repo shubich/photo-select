@@ -1,17 +1,6 @@
 import AppKit
 import SwiftUI
 
-struct PhotoShortcutHelpCommands: Commands {
-    static let windowID = "shortcuts"
-    @Environment(\.openWindow) private var openWindow
-
-    var body: some Commands {
-        CommandGroup(after: .help) {
-            Button("Все горячие клавиши") { openWindow(id: Self.windowID) }
-        }
-    }
-}
-
 enum PhotoShortcut {
     static let openFolder = KeyboardShortcut("o", modifiers: .command)
     static let closeFolder = KeyboardShortcut("w", modifiers: [.command, .shift])
@@ -128,13 +117,31 @@ struct PhotoShortcutsView: View {
                     section(mode)
                 }
                 Divider()
-                DisclosureGroup("Другие режимы", isExpanded: $showsOtherModes) {
-                    VStack(alignment: .leading, spacing: 16) {
-                        ForEach(PhotoShortcutMode.allCases.filter { $0 != mode && $0 != .working }) { mode in
-                            section(mode)
+                VStack(alignment: .leading, spacing: 8) {
+                    Button {
+                        withAnimation { showsOtherModes.toggle() }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: showsOtherModes ? "chevron.down" : "chevron.right")
+                                .foregroundStyle(.secondary)
+                                .frame(width: 14)
+                                .accessibilityHidden(true)
+                            Text("Другие режимы")
+                            Spacer(minLength: 0)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityValue(showsOtherModes ? "Раскрыто" : "Свёрнуто")
+
+                    if showsOtherModes {
+                        VStack(alignment: .leading, spacing: 16) {
+                            ForEach(PhotoShortcutMode.allCases.filter { $0 != mode && $0 != .working }) { mode in
+                                section(mode)
+                            }
                         }
                     }
-                    .padding(.top, 8)
                 }
             }
             .padding(20)
