@@ -7,6 +7,74 @@ import XCTest
 @testable import PhotoSelection
 
 final class PhotoSelectionTests: XCTestCase {
+    func testSlideshowStartsAtCurrentFrameAndAdvancesOnlyWhenReady() throws {
+        try withFolder { folder in
+            var first = try Photo(url: makeFile("first.jpg", in: folder))
+            var second = try Photo(url: makeFile("second.jpg", in: folder))
+            let third = try Photo(url: makeFile("third.jpg", in: folder))
+            first.keep = true
+            second.rating = 4
+            var show = try XCTUnwrap(PhotoSlideshow(photos: [first, second, third], startingAt: second.id, interval: .three))
+            XCTAssertEqual(show.photo.id, second.id)
+            XCTAssertEqual(show.photo.rating, 4)
+            XCTAssertTrue(show.isPlaying)
+            show.markReady(first.id)
+            show.advance(ifWaitingAt: 1)
+            XCTAssertEqual(show.photo.id, second.id)
+            show.markReady(second.id)
+            show.advance(ifWaitingAt: 1)
+            XCTAssertEqual(show.photo.id, third.id)
+            XCTAssertFalse(show.isPlaying)
+            XCTAssertFalse(show.photo.isReviewed)
+            show.togglePlayback()
+            show.advance(ifWaitingAt: 2)
+            XCTAssertEqual(show.photo.id, third.id)
+            XCTAssertFalse(show.isPlaying)
+        }
+    }
+
+    func testSlideshowPauseManualNavigationAndMissingStartingFrame() throws {
+        try withFolder { folder in
+            let photos = try ["a.jpg", "b.jpg", "c.jpg"].map { try Photo(url: makeFile($0, in: folder)) }
+            let missing = folder.appendingPathComponent("not-in-selection.jpg")
+            XCTAssertNil(PhotoSlideshow(photos: [], startingAt: missing, interval: .five))
+            var show = try XCTUnwrap(PhotoSlideshow(photos: photos, startingAt: missing, interval: .five))
+            XCTAssertEqual(show.photo.id, photos[0].id)
+            show.markReady(photos[0].id)
+            show.togglePlayback()
+            show.advance(ifWaitingAt: 0)
+            XCTAssertEqual(show.photo.id, photos[0].id)
+            show.step(1)
+            XCTAssertEqual(show.photo.id, photos[1].id)
+            show.togglePlayback()
+            XCTAssertNil(show.timerIndex)
+            show.markReady(photos[1].id)
+            show.advance(ifWaitingAt: 0)
+            XCTAssertEqual(show.timerIndex, 1)
+            show.advance(ifWaitingAt: 1)
+            XCTAssertEqual(show.photo.id, photos[2].id)
+            XCTAssertFalse(show.isPlaying)
+            show.step(1)
+            XCTAssertEqual(show.photo.id, photos[2].id)
+            show.step(-1)
+            XCTAssertEqual(show.photo.id, photos[1].id)
+            XCTAssertFalse(show.isPlaying)
+        }
+    }
+
+    func testSlideshowWithOneFrameDoesNotStartATimer() throws {
+        try withFolder { folder in
+            let photo = try Photo(url: makeFile("only.jpg", in: folder))
+            var show = try XCTUnwrap(PhotoSlideshow(photos: [photo], startingAt: photo.id, interval: .two))
+            show.markReady(photo.id)
+            show.togglePlayback()
+            show.step(-1)
+            XCTAssertNil(show.timerIndex)
+            XCTAssertFalse(show.hasPrevious)
+            XCTAssertFalse(show.hasNext)
+        }
+    }
+
     func testPhotoTagsPersistAndFilterIndependentlyOfRatingAndReview() throws {
         try withFolder { folder in
             var first = try Photo(url: makeFile("Кадр 1.jpg", in: folder))

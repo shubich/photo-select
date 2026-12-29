@@ -14,6 +14,7 @@ enum PhotoShortcut {
 
     static let copyKey: Character = "c"
     static let enterKeys = [NSCarriageReturnCharacter, NSEnterCharacter]
+    static let space = 0x20
     static let escape = 0x1B
     static let deleteKeys = [NSBackspaceCharacter, NSDeleteCharacter, NSDeleteFunctionKey]
     static let arrowSteps = [
@@ -34,6 +35,7 @@ enum PhotoShortcutMode: String, CaseIterable, Identifiable {
     case grid = "Сетка миниатюр"
     case preview = "Просмотр снимка"
     case fullScreen = "Полноэкранный просмотр"
+    case slideshow = "Слайд-шоу"
     case comparison = "Сравнение снимков"
     case matches = "Группы совпадений"
     case matchPreview = "Увеличенный снимок группы"
@@ -87,6 +89,8 @@ enum PhotoShortcutMode: String, CaseIterable, Identifiable {
             return [previousOrNext, Row(escape, "Вернуться к миниатюрам")] + selection + folder
         case .fullScreen:
             return [previousOrNext, Row(escape, "Выйти из полноэкранного просмотра"), copy, remove]
+        case .slideshow:
+            return [previousOrNext, Row("Пробел", "Пауза или продолжение"), Row(escape, "Вернуться к отбору")]
         case .comparison:
             return [Row(arrows, "Сменить сравниваемый снимок"), Row(escape, "Закрыть сравнение")]
         case .matches, .dialog:

@@ -11,6 +11,7 @@ struct ZoomablePhoto: View {
     var onRotate: ((PhotoRotation) -> Void)? = nil
     var onInfo: (() -> Void)? = nil
     var onRevealInFinder: (() -> Void)? = nil
+    var onSlideshow: (() -> Void)? = nil
     var onFullScreen: (() -> Void)? = nil
     var removeButton: PhotoRemoveButton? = nil
     @State private var request: ZoomRequest?
@@ -55,6 +56,9 @@ struct ZoomablePhoto: View {
             }
             if let onRevealInFinder {
                 PhotoFinderButton(action: onRevealInFinder)
+            }
+            if let onSlideshow {
+                PhotoSlideshowButton(action: onSlideshow)
             }
             if let onFullScreen {
                 Button(action: onFullScreen) {

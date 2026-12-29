@@ -372,6 +372,7 @@ private struct ContentView: View {
     @State private var previewRevision = 0
     @State private var isPreviewOpen = false
     @State private var comparison: PhotoComparison?
+    @State private var slideshow: PhotoSlideshow?
     @State private var isFullScreen = false
     @State private var fullScreenRequest: UUID?
     @State private var mode: CleanupMode = .unmarked
@@ -410,8 +411,11 @@ private struct ContentView: View {
     private var waitingForSearch: Bool { searching && readingSortMetadata }
     private var searchEmptyMessage: LocalizedStringKey { waitingForSearch ? "Читаем метаданные…" : "Нет совпадений" }
     private var browsePhotos: [Photo] {
+        browsePhotos(groupedInto: sidebarSection == .folder ? eventStacks : nil)
+    }
+    private func browsePhotos(groupedInto stacks: [PhotoEventStack]?) -> [Photo] {
         if sidebarSection == .favorites { return filteredBySearch(favoritePhotos) }
-        if let eventStacks { return filteredBySearch(filteredFolderPhotos(eventStacks.flatMap(\.photos))) }
+        if let stacks { return filteredBySearch(filteredFolderPhotos(stacks.flatMap(\.photos))) }
         let entries = filteredBySearch(filteredFolderPhotos(photos))
         return sort == PhotoSort() ? entries : sort.sorted(entries, metadata: sortMetadata)
     }
@@ -459,7 +463,8 @@ private struct ContentView: View {
             removingMetadata || exporting || scanActivity != nil
     }
     private var canCloseFolder: Bool {
-        folder != nil && !busy && !refreshInProgress && reviewSheet == nil && notice == nil && !confirmingKeepReset
+        folder != nil && slideshow == nil && !busy && !refreshInProgress && reviewSheet == nil &&
+            notice == nil && !confirmingKeepReset
     }
     private var currentProgress: PhotoFolderProgress? {
         guard savedProgress != nil else { return nil }
@@ -480,7 +485,8 @@ private struct ContentView: View {
         return selectedPhotos
     }
     private var canUseCullingCommands: Bool {
-        !busy && !refreshInProgress && reviewSheet == nil && notice == nil && !confirmingKeepReset && comparison == nil
+        !busy && !refreshInProgress && reviewSheet == nil && notice == nil && !confirmingKeepReset &&
+            comparison == nil && slideshow == nil
     }
     private var cullingActions: PhotoCullingActions {
         guard canUseCullingCommands else { return PhotoCullingActions() }
@@ -504,6 +510,7 @@ private struct ContentView: View {
         }
         if notice != nil || confirmingKeepReset { return .dialog }
         if busy { return .working }
+        if slideshow != nil { return .slideshow }
         if comparison != nil { return .comparison }
         if fullScreenIndex != nil { return .fullScreen }
         if showsPreview { return .preview }
@@ -511,14 +518,27 @@ private struct ContentView: View {
     }
 
     var body: some View {
-        Group {
-            if let comparison {
-                PhotoComparisonView(comparison: comparison, onStep: { self.comparison?.step($0) },
-                                    onSwap: { self.comparison?.swap() }, onClose: { self.comparison = nil })
-            } else if let index = fullScreenIndex {
-                fullScreenPreview(at: index)
-            } else {
-                workspace
+        ZStack {
+            Group {
+                if let comparison {
+                    PhotoComparisonView(comparison: comparison, onStep: { self.comparison?.step($0) },
+                                        onSwap: { self.comparison?.swap() }, onClose: { self.comparison = nil })
+                } else if let index = fullScreenIndex {
+                    fullScreenPreview(at: index)
+                } else {
+                    workspace
+                }
+            }
+            .opacity(slideshow == nil ? 1 : 0)
+            .allowsHitTesting(slideshow == nil)
+            .disabled(slideshow != nil)
+            .accessibilityHidden(slideshow != nil)
+            if let slideshow {
+                PhotoSlideshowView(slideshow: slideshow, onReady: { self.slideshow?.markReady($0) },
+                                   onElapsed: { self.slideshow?.advance(ifWaitingAt: $0) },
+                                   onStep: { self.slideshow?.step($0) },
+                                   onTogglePlayback: { self.slideshow?.togglePlayback() },
+                                   onClose: { self.slideshow = nil })
             }
         }
         .focusedSceneValue(\.photoCullingActions, cullingActions)
@@ -539,17 +559,35 @@ private struct ContentView: View {
         .onChange(of: currentProgress) { progress in
             if let progress { saveProgress(progress) }
         }
-        .onChange(of: busy || refreshInProgress || reviewSheet != nil || confirmingKeepReset) {
+        .onChange(of: busy || refreshInProgress || reviewSheet != nil || confirmingKeepReset || slideshow != nil) {
             resetBlocked = $0
         }
         .background(WindowKeyMonitor(copy: {
-            guard !busy, comparison == nil, reviewSheet == nil, notice == nil, !confirmingKeepReset else { return false }
+            guard !busy, slideshow == nil, comparison == nil, reviewSheet == nil,
+                  notice == nil, !confirmingKeepReset else { return false }
             let targets = selectedPhotos
             guard !targets.isEmpty else { return false }
             copyPhotoFiles(targets)
             return true
         }) { key, isRepeat in
             guard !confirmingKeepReset else { return false }
+            if slideshow != nil {
+                guard reviewSheet == nil, notice == nil else { return false }
+                if let offset = photoStep(for: key) {
+                    slideshow?.step(offset)
+                    return true
+                }
+                switch key {
+                case PhotoShortcut.space:
+                    if !isRepeat { slideshow?.togglePlayback() }
+                    return true
+                case PhotoShortcut.escape:
+                    if !isRepeat { slideshow = nil }
+                    return true
+                default:
+                    return false
+                }
+            }
             if comparison != nil {
                 if let offset = photoStep(for: key) {
                     comparison?.step(offset)
@@ -628,6 +666,9 @@ private struct ContentView: View {
                                 onConfirm: confirm, onClose: { reviewSheet = nil })
             case .info(let photo):
                 PhotoInfo(photo: photo, onClose: { reviewSheet = nil })
+            case .slideshowSetup:
+                PhotoSlideshowSetup(choices: slideshowChoices,
+                                    onStart: startSlideshow, onCancel: { reviewSheet = nil })
             case .photoTags:
                 if let tagCatalog {
                     PhotoTagsSheet(catalog: tagCatalog, onSave: savePhotoTags, onClose: { reviewSheet = nil })
@@ -758,6 +799,8 @@ private struct ContentView: View {
                     .disabled(busy)
                 deleteButton
                     .disabled(busy)
+                PhotoSlideshowButton(action: prepareSlideshow)
+                    .disabled(!canUseCullingCommands)
                 Button(action: toggleFullScreen) {
                     Label("Выйти из полноэкранного режима", systemImage: "arrow.down.right.and.arrow.up.left")
                         .labelStyle(.iconOnly)
@@ -771,6 +814,41 @@ private struct ContentView: View {
 
     private func toggleFullScreen() {
         fullScreenRequest = UUID()
+    }
+
+    private func prepareSlideshow() {
+        guard canUseCullingCommands, !photos.isEmpty else { return }
+        reviewSheet = .slideshowSetup
+    }
+
+    private var slideshowChoices: [PhotoSlideshowSetup.Choice] {
+        let stacks = eventStacks
+        let visible = browsePhotos(groupedInto: stacks)
+        let orderedFolder = sort == PhotoSort() ? photos : sort.sorted(photos, metadata: sortMetadata)
+        var choices: [PhotoSlideshowSetup.Choice] = [
+            .init(id: .visible, title: "Текущая подборка", photos: visible),
+            .init(id: .selected, title: "Только выделенные", photos: listSelection.photos(in: visible)),
+            .init(id: .folder, title: "Вся открытая папка", photos: orderedFolder)
+        ]
+        if let stacks {
+            let folderEntries = sidebarSection == .folder ? visible : filteredBySearch(filteredFolderPhotos(photos))
+            let visibleIDs = Set(folderEntries.map(\.id))
+            choices += stacks.map { stack in
+                .init(id: .event(stack.id), title: eventStackTitle(stack),
+                      photos: stack.photos.filter { visibleIDs.contains($0.id) })
+            }
+        }
+        return choices.filter { !$0.photos.isEmpty }
+    }
+
+    private func startSlideshow(_ entries: [Photo], _ interval: PhotoSlideshow.Interval) {
+        guard let playback = PhotoSlideshow(photos: entries, startingAt: showsPreview ? selection : nil, interval: interval) else {
+            reviewSheet = nil
+            notice = Notice(title: "Не удалось начать слайд-шоу", message: "В выбранной подборке нет снимков.")
+            return
+        }
+        reviewSheet = nil
+        slideshow = playback
     }
 
     private func openPreview(_ id: URL) {
@@ -830,6 +908,9 @@ private struct ContentView: View {
                     .help(safeMode ? "Проверки недоступны в безопасном режиме"
                           : "Проверки: \(folderScope), независимо от фильтра и поиска в списке")
                     Menu("Действия…") {
+                        Button("Слайд-шоу…", action: prepareSlideshow)
+                            .disabled(photos.isEmpty || !canUseCullingCommands)
+                        Divider()
                         Button(includesSubfolders ? "Переименовать файлы верхнего уровня…" : "Переименовать файлы…",
                                action: prepareRename)
                             .disabled(safeMode || topLevelPhotos.isEmpty)
@@ -1374,9 +1455,12 @@ private struct ContentView: View {
         .id(photo.id)
     }
 
+    private func eventStackTitle(_ stack: PhotoEventStack) -> String {
+        stack.start?.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, timeZone: .gmt)) ?? "Без даты съёмки"
+    }
+
     private func eventStackHeader(_ stack: PhotoEventStack, visible: [Photo], canMerge: Bool) -> some View {
         let visibleCount = visible.count
-        let title = stack.start?.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, timeZone: .gmt))
         let isCollapsed = collapsedEventStacks.contains(stack.id)
         let toggle: () -> Void = {
             if isCollapsed {
@@ -1392,11 +1476,7 @@ private struct ContentView: View {
                         .rotationEffect(.degrees(isCollapsed ? 0 : 90))
                         .frame(width: 14, height: 14)
                         .accessibilityHidden(true)
-                    if let title {
-                        Text(title)
-                    } else {
-                        Text("Без даты съёмки")
-                    }
+                    Text(eventStackTitle(stack))
                     Spacer(minLength: 0)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1562,6 +1642,7 @@ private struct ContentView: View {
                 onRotate: rotateSelectedPhoto,
                 onInfo: { reviewSheet = .info(photo) },
                 onRevealInFinder: { revealInFinder(photo) },
+                onSlideshow: canUseCullingCommands ? prepareSlideshow : nil,
                 onFullScreen: toggleFullScreen,
                 onDetails: { previewDetails = (photo.id, $0) },
                 onDisplayed: { markReviewed(photo) }
@@ -2152,7 +2233,7 @@ private struct ContentView: View {
     }
 
     private func markReviewed(_ previewedPhoto: Photo) {
-        guard reviewSheet == nil, !busy, let index = selectedIndex, !photos[index].isReviewed,
+        guard slideshow == nil, reviewSheet == nil, !busy, let index = selectedIndex, !photos[index].isReviewed,
               photos[index].id == previewedPhoto.id, photos[index].fileVersion == previewedPhoto.fileVersion else { return }
         // Keep the open preview in place until the user moves on.
         if sidebarSection == .folder && filter == .unreviewed { retainedUnreviewedSelection = previewedPhoto.id }
@@ -2885,6 +2966,7 @@ private enum ReviewSheet: Identifiable {
     case seriesQuality(PhotoSeriesQuality)
     case integrity(IntegrityResult)
     case info(Photo)
+    case slideshowSetup
     case photoTags
     case removeMetadata([Photo])
     case export([Photo], scope: PhotoExportSheet.Scope)
@@ -2902,6 +2984,7 @@ private enum ReviewSheet: Identifiable {
         case .similarSearch: return "similarSearch"
         case .integrity: return "integrity"
         case .info: return "info"
+        case .slideshowSetup: return "slideshowSetup"
         case .photoTags: return "photoTags"
         case .removeMetadata: return "removeMetadata"
         case .export: return "export"
@@ -3181,6 +3264,7 @@ struct PhotoPreview: View {
     var onRotate: ((PhotoRotation) -> Void)? = nil
     var onInfo: (() -> Void)? = nil
     var onRevealInFinder: (() -> Void)? = nil
+    var onSlideshow: (() -> Void)? = nil
     var onFullScreen: (() -> Void)? = nil
     var removeButton: PhotoRemoveButton? = nil
     var onDetails: ((PhotoPreviewMetadata?) -> Void)? = nil
@@ -3200,7 +3284,8 @@ struct PhotoPreview: View {
                             ZoomablePhoto(image: image, name: photo.name, showsControls: showsZoomControls,
                                           usesViewingBackground: usesViewingBackground,
                                           favoriteButton: favoriteButton, onRotate: onRotate,
-                                          onInfo: onInfo, onRevealInFinder: onRevealInFinder, onFullScreen: onFullScreen,
+                                          onInfo: onInfo, onRevealInFinder: onRevealInFinder,
+                                          onSlideshow: onSlideshow, onFullScreen: onFullScreen,
                                           removeButton: removeButton)
                         } else {
                             Image(decorative: image, scale: 1, orientation: .up)
@@ -3234,20 +3319,23 @@ struct PhotoPreview: View {
         }
         .padding(showsName ? 16 : 0)
         .task(id: photo.previewQuarterTurns) {
-            let url = photo.url
-            let maxPixels = maxPixels
-            let quarterTurns = photo.previewQuarterTurns
-            let readsDetails = onDetails != nil
-            let result = await Task.detached(priority: .userInitiated) { () -> (image: CGImage?, metadata: PhotoPreviewMetadata?) in
-                guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return (nil, nil) }
-                let metadata = readsDetails ? PhotoPreviewMetadata(source: source) : nil
-                return (decodePhotoThumbnail(from: source, at: 0, maxPixels: maxPixels, quarterTurns: quarterTurns), metadata)
-            }.value
+            let result = await Self.load(photo, maxPixels: maxPixels, readsDetails: onDetails != nil)
             guard !Task.isCancelled else { return }
             image = result.image
             failed = result.image == nil
             onDetails?(result.metadata)
         }
+    }
+
+    static func load(_ photo: Photo, maxPixels: Int, readsDetails: Bool = false) async
+        -> (image: CGImage?, metadata: PhotoPreviewMetadata?) {
+        await Task.detached(priority: .userInitiated) { () -> (image: CGImage?, metadata: PhotoPreviewMetadata?) in
+            guard let source = CGImageSourceCreateWithURL(photo.url as CFURL, nil) else { return (nil, nil) }
+            let metadata = readsDetails ? PhotoPreviewMetadata(source: source) : nil
+            let image = decodePhotoThumbnail(from: source, at: 0, maxPixels: maxPixels,
+                                             quarterTurns: photo.previewQuarterTurns)
+            return (image, metadata)
+        }.value
     }
 }
 
