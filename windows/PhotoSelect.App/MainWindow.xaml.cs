@@ -21,6 +21,7 @@ public partial class MainWindow : Window
     private FolderReview? review;
     private string? folder;
     private CancellationTokenSource? previewLoad;
+    private PhotoRow[] allRows = [];
     private PhotoRow[] rows = [];
     private PhotoRow[][] gridRows = [];
     private int gridColumns = 1;
@@ -36,7 +37,7 @@ public partial class MainWindow : Window
         if (dialog.ShowDialog(this) != true)
             return;
 
-        OpenFolderButton.IsEnabled = Browser.IsEnabled = CleanupButton.IsEnabled = false;
+        OpenFolderButton.IsEnabled = Browser.IsEnabled = CleanupButton.IsEnabled = Filters.IsEnabled = false;
         Status.Text = "Читаем папку…";
         try
         {
@@ -55,7 +56,7 @@ public partial class MainWindow : Window
         finally
         {
             OpenFolderButton.IsEnabled = Browser.IsEnabled = true;
-            CleanupButton.IsEnabled = rows.Length > 0;
+            Filters.IsEnabled = CleanupButton.IsEnabled = allRows.Length > 0;
             if (selectedRow is not null)
                 Photos.Focus();
         }
@@ -63,13 +64,40 @@ public partial class MainWindow : Window
 
     private void ShowRows(PhotoRow[] photos, string? selectPath = null)
     {
-        rows = photos;
+        allRows = photos;
+        ApplyFilters(selectPath);
+    }
+
+    private void FilterChanged(object sender, RoutedEventArgs e)
+    {
+        if (IsLoaded)
+            ApplyFilters(selectedRow?.File.Path);
+    }
+
+    private bool MatchesFilters(PhotoRow row) =>
+        row.File.Name.Contains(NameFilter.Text.Trim(), StringComparison.OrdinalIgnoreCase) &&
+        (MarkFilter.SelectedIndex switch
+        {
+            1 => row.Mark.Keep,
+            2 => !row.Mark.Keep,
+            >= 3 and <= 8 => row.Mark.Rating == MarkFilter.SelectedIndex - 3,
+            _ => true
+        });
+
+    private void ApplyFilters(string? selectPath)
+    {
+        rows = allRows.Where(MatchesFilters).ToArray();
         Photos.ItemsSource = rows;
         RebuildGrid();
         var index = Array.FindIndex(rows, row => row.File.Path == selectPath);
         Photos.SelectedIndex = index >= 0 ? index : rows.Length == 0 ? -1 : 0;
-        GridMessage.Text = "В папке нет снимков поддерживаемых форматов.";
+        FilterCount.Text = $"{rows.Length} из {allRows.Length}";
+        GridMessage.Text = allRows.Length == 0
+            ? "В папке нет снимков поддерживаемых форматов."
+            : "Нет снимков, подходящих под фильтры.";
         GridMessage.Visibility = rows.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (rows.Length == 0 && PreviewPane.IsVisible)
+            SetPreview(false, focusList: false);
     }
 
     private void SelectPhoto(object sender, SelectionChangedEventArgs e)
@@ -149,7 +177,7 @@ public partial class MainWindow : Window
     {
         if (folder is not { } path || review is not { } saved)
             return;
-        var dialog = new CleanupWindow(rows.Select(row => (row.File, row.Mark)).ToArray()) { Owner = this };
+        var dialog = new CleanupWindow(allRows.Select(row => (row.File, row.Mark)).ToArray()) { Owner = this };
         if (dialog.ShowDialog() != true)
             return;
 
@@ -157,7 +185,7 @@ public partial class MainWindow : Window
         var moved = new HashSet<string>(StringComparer.Ordinal);
         var errors = new List<string>();
         var canceled = false;
-        OpenFolderButton.IsEnabled = Browser.IsEnabled = CleanupButton.IsEnabled = false;
+        OpenFolderButton.IsEnabled = Browser.IsEnabled = CleanupButton.IsEnabled = Filters.IsEnabled = false;
         previewLoad?.Cancel();
         try
         {
@@ -188,7 +216,7 @@ public partial class MainWindow : Window
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
-                ShowRows(rows.Where(row => !moved.Contains(row.File.Path)).ToArray(), nextPath);
+                ShowRows(allRows.Where(row => !moved.Contains(row.File.Path)).ToArray(), nextPath);
                 errors.Add($"Не удалось обновить папку: {error.Message}");
             }
 
@@ -206,11 +234,11 @@ public partial class MainWindow : Window
         finally
         {
             OpenFolderButton.IsEnabled = Browser.IsEnabled = true;
-            CleanupButton.IsEnabled = rows.Length > 0;
+            Filters.IsEnabled = CleanupButton.IsEnabled = allRows.Length > 0;
         }
     }
 
-    private void SetPreview(bool visible)
+    private void SetPreview(bool visible, bool focusList = true)
     {
         PreviewPane.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
         PhotoGrid.Visibility = visible ? Visibility.Collapsed : Visibility.Visible;
@@ -218,7 +246,8 @@ public partial class MainWindow : Window
         RefreshPreview();
         if (!visible)
             ScrollGridToSelection();
-        Photos.Focus();
+        if (focusList)
+            Photos.Focus();
     }
 
     private async void RefreshPreview()
@@ -275,7 +304,8 @@ public partial class MainWindow : Window
 
     private void HandleKey(object sender, KeyEventArgs e)
     {
-        if (!Browser.IsEnabled || Photos.SelectedItem is not PhotoRow || Keyboard.Modifiers != ModifierKeys.None)
+        if (!Browser.IsEnabled || Photos.SelectedItem is not PhotoRow || Keyboard.Modifiers != ModifierKeys.None ||
+            Keyboard.FocusedElement is TextBox || Filters.IsKeyboardFocusWithin)
             return;
 
         switch (e.Key)
@@ -342,6 +372,13 @@ public partial class MainWindow : Window
             review.Save(row.File, mark);
             row.Mark = mark;
             UpdateControls(row);
+            if (!automatic && !MatchesFilters(row))
+            {
+                var index = Photos.SelectedIndex;
+                var nextPath = rows.Skip(index + 1).FirstOrDefault()?.File.Path
+                    ?? rows.Take(index).LastOrDefault()?.File.Path;
+                ApplyFilters(nextPath);
+            }
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {

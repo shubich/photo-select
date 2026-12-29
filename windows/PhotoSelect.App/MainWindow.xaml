@@ -18,6 +18,23 @@
                        VerticalAlignment="Center" Margin="6,0,0,0" TextTrimming="CharacterEllipsis"
                        ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
         </DockPanel>
+        <StackPanel x:Name="Filters" DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,8" IsEnabled="False">
+            <Label Target="{Binding ElementName=NameFilter}">Имя файла:</Label>
+            <TextBox x:Name="NameFilter" Width="160" VerticalContentAlignment="Center" TextChanged="FilterChanged" />
+            <Label Target="{Binding ElementName=MarkFilter}" Margin="8,0,0,0">Показать:</Label>
+            <ComboBox x:Name="MarkFilter" SelectedIndex="0" Width="135" SelectionChanged="FilterChanged">
+                <ComboBoxItem>Все снимки</ComboBoxItem>
+                <ComboBoxItem>Оставить</ComboBoxItem>
+                <ComboBoxItem>Без «Оставить»</ComboBoxItem>
+                <ComboBoxItem>Без оценки</ComboBoxItem>
+                <ComboBoxItem>1 ★</ComboBoxItem>
+                <ComboBoxItem>2 ★</ComboBoxItem>
+                <ComboBoxItem>3 ★</ComboBoxItem>
+                <ComboBoxItem>4 ★</ComboBoxItem>
+                <ComboBoxItem>5 ★</ComboBoxItem>
+            </ComboBox>
+            <TextBlock x:Name="FilterCount" Margin="10,0,0,0" VerticalAlignment="Center" />
+        </StackPanel>
         <TextBlock x:Name="Status" DockPanel.Dock="Bottom" TextWrapping="Wrap" Margin="0,8,0,0" />
         <Grid x:Name="Browser">
             <Grid.ColumnDefinitions>
