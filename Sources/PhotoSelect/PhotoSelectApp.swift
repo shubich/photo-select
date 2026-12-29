@@ -353,10 +353,10 @@ private struct ContentView: View {
                 PhotoResizeSheet(resize: resize,
                                  onConfirm: { confirmResize(resize, options: $0, keepingOriginal: $1) },
                                  onCancel: { reviewSheet = nil })
-            case .compress(let photos):
-                PhotoCompressionSheet(photos: photos, onConfirm: { preset, targets, keepingOriginals in
-                        reviewSheet = nil
-                        guard beginFileWrite() else { return }
+            case .compress(let photos, let scope):
+                PhotoCompressionSheet(photos: photos, scope: scope, onConfirm: { preset, targets, keepingOriginals in
+                    reviewSheet = nil
+                    guard beginFileWrite() else { return }
                     pendingCompression = (targets, preset, keepingOriginals)
                     resizing = true
                 }, onCancel: { reviewSheet = nil })
@@ -513,6 +513,7 @@ private struct ContentView: View {
                         Button("Переименовать файлы…", action: prepareRename)
                         Button("Конвертировать HEIC в JPEG…") { prepareConversion() }
                             .disabled(!photos.contains(where: HEICConversion.supports))
+                        compressionAction(for: photos, scope: .folder)
                     }
                     .disabled(safeMode || photos.isEmpty)
                     .help("Действия для всей открытой папки, независимо от фильтра")
@@ -780,12 +781,7 @@ private struct ContentView: View {
                     .disabled(targets.isEmpty || browsePhotos.count < 2 || refreshInProgress)
                 Button("Экспортировать оригиналы…") { exportSelection() }
                     .disabled(safeMode)
-                Button("Сжать фото…") {
-                    let photos = selectedPhotos
-                    guard photos.contains(where: PhotoResize.supports) else { return }
-                    reviewSheet = .compress(photos)
-                }
-                .disabled(safeMode || !targets.contains(where: PhotoResize.supports))
+                compressionAction(for: targets, scope: .selection)
                 Divider()
                 Button("\(removalDestination.actionTitle)…", role: .destructive) { _ = reviewSelectedPhotos() }
                     .disabled(safeMode)
@@ -795,6 +791,11 @@ private struct ContentView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 4)
+    }
+
+    private func compressionAction(for targets: [Photo], scope: PhotoCompressionSheet.Scope) -> some View {
+        Button("Сжать фото…") { reviewSheet = .compress(targets, scope: scope) }
+            .disabled(safeMode || !targets.contains(where: PhotoResize.supports))
     }
 
     private func photoRows(_ entries: [Photo], selection highlightedRows: Binding<Set<URL>>) -> some View {
@@ -1725,7 +1726,7 @@ private enum ReviewSheet: Identifiable {
     case rename(PhotoRenameFolder)
     case convert(HEICConversion)
     case resize(PhotoResize)
-    case compress([Photo])
+    case compress([Photo], scope: PhotoCompressionSheet.Scope)
 
     var id: String {
         switch self {

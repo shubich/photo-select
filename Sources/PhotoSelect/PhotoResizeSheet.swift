@@ -109,7 +109,19 @@ struct PhotoResizeSheet: View {
 }
 
 struct PhotoCompressionSheet: View {
+    enum Scope {
+        case selection, folder
+
+        var title: String {
+            switch self {
+            case .selection: "Сжать выбранные фото"
+            case .folder: "Сжать фото в папке"
+            }
+        }
+    }
+
     let photos: [Photo]
+    let scope: Scope
     let onConfirm: (PhotoResize.Preset, [Photo], Bool) -> Void
     let onCancel: () -> Void
     @State private var preset: PhotoResize.Preset = .balanced
@@ -118,7 +130,7 @@ struct PhotoCompressionSheet: View {
     var body: some View {
         let supported = photos.filter(PhotoResize.supports)
         VStack(alignment: .leading, spacing: 14) {
-            Text("Сжать выбранные фото").font(.title2.bold())
+            Text(scope.title).font(.title2.bold())
             Text("Фото для сжатия: \(supported.count) из \(photos.count).")
             if supported.count < photos.count {
                 Text("Фото в неподдерживаемых форматах будут пропущены.")
