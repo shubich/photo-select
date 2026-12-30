@@ -7,3 +7,6 @@
 /windows/**/TestResults/
 /windows/.vs/
 /windows/artifacts/
+/windows7/**/bin/
+/windows7/**/obj/
+/windows7/.vs/

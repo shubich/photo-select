@@ -4,6 +4,7 @@
 
 - [`mac/`](mac/) — нативное приложение для macOS 13+ на SwiftUI.
 - [`windows/`](windows/) — первая версия для Windows на C# и WPF.
+- [`windows7/`](windows7/) — отдельная legacy-версия для Windows 7/8.1 на .NET Framework 4.8.
 
 [Идеи и приоритеты развития →](ROADMAP.md)
 
@@ -79,6 +80,18 @@ dotnet publish windows/PhotoSelect.App -c Release -r win-x64 --self-contained -o
 Перенесите на Windows всю папку `windows/artifacts/win-x64` и откройте `PhotoSelect.exe`; SDK на компьютере для запуска не нужен. Workflow **Windows build** собирает приложение, запускает тесты на Windows и публикует такую же папку в архиве `PhotoSelect-Windows-x64`.
 
 Тесты ядра Windows-версии (на Windows и macOS): `dotnet test windows/PhotoSelect.Tests`.
+
+## Windows 7: legacy-версия
+
+Современная папка `windows/` не запускается на Windows 7, поэтому для старых систем есть отдельный проект `windows7/`. Его нужно собирать на Windows с Visual Studio 2019/2022 или Build Tools и установленным targeting pack **.NET Framework 4.8**:
+
+```powershell
+msbuild windows7\PhotoSelect.Win7.sln /p:Configuration=Release
+```
+
+Готовый файл: `windows7\PhotoSelect.Win7\bin\Release\PhotoSelectWin7.exe`. На Mac эта версия не собирается, потому что .NET Framework WPF targeting pack доступен только на Windows.
+
+Legacy-версия умеет открыть папку, просматривать JPEG/PNG/BMP/GIF/TIFF верхнего уровня, ставить «Оставить» и оценки 1–5, сохранять прогресс, экспортировать копии и переносить выбранные снимки, просмотренные кадры без «Оставить» или кадры с оценкой 1–2 в Корзину после подтверждения. В ней пока нет подпапок, сетки, поиска дублей, сравнения, сжатия, конвертации, полноэкранного режима, скрытия деталей и HEIC/HEIF.
 
 ## macOS: использование
 
