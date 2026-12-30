@@ -18,7 +18,9 @@ windows7\PhotoSelect.Win7\bin\Release\PhotoSelectWin7.exe
 
 На Mac эта версия не собирается: .NET Framework и WPF targeting pack доступны только на Windows.
 
-После пуша в GitHub можно не собирать вручную: workflow **Windows 7 legacy build** собирает приложение на Windows runner и публикует архив `PhotoSelect-Windows7` с `PhotoSelectWin7.exe` и этой инструкцией.
+После пуша в GitHub можно не собирать вручную: workflow **Windows 7 legacy build** собирает приложение на Windows runner и публикует архив `PhotoSelect-Windows7` с `PhotoSelectWin7.exe`, установщиком `PhotoSelectWin7Setup.exe` и этой инструкцией.
+
+Установщик кладёт приложение в Program Files, создаёт ярлыки и проверяет наличие .NET Framework 4.8 Runtime. Если рантайм не установлен, он покажет ссылку на загрузку с сайта Microsoft и остановит установку.
 
 ## Что уже есть
 

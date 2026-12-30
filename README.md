@@ -93,7 +93,7 @@ msbuild windows7\PhotoSelect.Win7.sln /p:Configuration=Release
 
 Legacy-версия умеет открыть папку, просматривать JPEG/PNG/BMP/GIF/TIFF верхнего уровня, ставить «Оставить» и оценки 1–5, сохранять прогресс, экспортировать копии и переносить выбранные снимки, просмотренные кадры без «Оставить» или кадры с оценкой 1–2 в Корзину после подтверждения. В ней пока нет подпапок, сетки, поиска дублей, сравнения, сжатия, конвертации, полноэкранного режима, скрытия деталей и HEIC/HEIF.
 
-После пуша в GitHub workflow **Windows 7 legacy build** собирает `PhotoSelectWin7.exe` на Windows runner и публикует архив `PhotoSelect-Windows7`. Его можно скачать из вкладки Actions и перенести на Windows 7 с установленным .NET Framework 4.8.
+После пуша в GitHub workflow **Windows 7 legacy build** собирает `PhotoSelectWin7.exe` и установщик `PhotoSelectWin7Setup.exe` на Windows runner, затем публикует архив `PhotoSelect-Windows7`. Установщик проверяет наличие .NET Framework 4.8 Runtime, кладёт приложение в Program Files и создаёт ярлыки. Если .NET Framework 4.8 не установлен, установщик покажет ссылку на загрузку с сайта Microsoft.
 
 ## macOS: использование
 
