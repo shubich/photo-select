@@ -126,10 +126,12 @@ final class PhotoLibraryModel: NSObject, ObservableObject, PHPhotoLibraryChangeO
         indices[id].map { items[$0] }
     }
 
-    func updateReview(_ id: String, _ change: (inout PhotoReview) -> Void) {
-        guard reviewsAvailable, let index = indices[id], !isWorking else { return }
+    @discardableResult
+    func updateReview(_ id: String, _ change: (inout PhotoReview) -> Void) -> Bool {
+        guard reviewsAvailable, let index = indices[id], !isWorking else { return false }
         let review = reviewStore.update(id, change)
         if items[index].review != review { items[index].review = review }
+        return true
     }
 
     func delete(_ plan: CleanupPlan) async {

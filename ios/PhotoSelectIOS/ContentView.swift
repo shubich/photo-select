@@ -43,7 +43,10 @@ struct ContentView: View {
                 pendingDeletion = nil
                 Task { await model.delete(plan) }
             }) { session in
-                CleanupView(session: session) { plan in
+                CleanupView(session: session) { id in
+                    guard model.hasAccess, model.albumID == session.albumID else { return false }
+                    return model.updateReview(id) { $0.markedForDeletion = false }
+                } delete: { plan in
                     pendingDeletion = plan
                     cleanup = nil
                 }
@@ -246,12 +249,15 @@ private struct CleanupSession: Identifiable {
 
 private struct CleanupView: View {
     let session: CleanupSession
+    let unmark: (String) -> Bool
     let delete: (CleanupPlan) -> Void
     @Environment(\.dismiss) private var dismiss
+    @State private var excludedIDs: Set<String> = []
     @State private var confirm = false
+    @State private var showUnmarkError = false
 
     var body: some View {
-        let items = session.candidates
+        let items = session.candidates.filter { !excludedIDs.contains($0.id) }
         NavigationStack {
             List {
                 Section("Область: \(session.title)") {
@@ -264,6 +270,16 @@ private struct CleanupView: View {
                         HStack {
                             PhotoTile(item: item).frame(width: 56, height: 56)
                             Text(photoLabel(item))
+                            Spacer()
+                            Button("Не удалять") {
+                                if unmark(item.id) {
+                                    withAnimation { _ = excludedIDs.insert(item.id) }
+                                } else {
+                                    showUnmarkError = true
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                            .accessibilityLabel("Не удалять: \(photoLabel(item))")
                         }
                     }
                 }
@@ -288,6 +304,11 @@ private struct CleanupView: View {
                 Button("Отмена", role: .cancel) {}
             } message: {
                 Text("Фото исчезнут из медиатеки, а не только из альбома. iOS запросит отдельное подтверждение.")
+            }
+            .alert("Не удалось снять отметку", isPresented: $showUnmarkError) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text("Закройте список и откройте его заново.")
             }
         }
     }
