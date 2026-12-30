@@ -1,0 +1,31 @@
+name: Windows 7 legacy build
+
+on:
+  workflow_dispatch:
+  push:
+    paths: ["windows7/**", ".github/workflows/windows7.yml"]
+  pull_request:
+    paths: ["windows7/**", ".github/workflows/windows7.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: microsoft/setup-msbuild@v2
+      - name: Build legacy app
+        run: msbuild windows7\PhotoSelect.Win7.sln /p:Configuration=Release /p:Platform="Any CPU" /m
+      - name: Prepare artifact
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force windows7\artifacts\PhotoSelect-Windows7 | Out-Null
+          Copy-Item windows7\PhotoSelect.Win7\bin\Release\PhotoSelectWin7.exe windows7\artifacts\PhotoSelect-Windows7\
+          Copy-Item windows7\README.md windows7\artifacts\PhotoSelect-Windows7\
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PhotoSelect-Windows7
+          path: windows7/artifacts/PhotoSelect-Windows7
+          if-no-files-found: error
