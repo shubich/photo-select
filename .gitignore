@@ -2,6 +2,7 @@
 .swiftpm/
 .DS_Store
 /.vscode/launch.json
+/ios/**/xcuserdata/
 /windows/**/bin/
 /windows/**/obj/
 /windows/**/TestResults/
