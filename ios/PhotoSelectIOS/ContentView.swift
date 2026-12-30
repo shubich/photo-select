@@ -252,13 +252,14 @@ private struct CleanupView: View {
     let unmark: (String) -> Bool
     let delete: (CleanupPlan) -> Void
     @Environment(\.dismiss) private var dismiss
+    @State private var previewPath: [String] = []
     @State private var excludedIDs: Set<String> = []
     @State private var confirm = false
     @State private var showUnmarkError = false
 
     var body: some View {
         let items = session.candidates.filter { !excludedIDs.contains($0.id) }
-        NavigationStack {
+        NavigationStack(path: $previewPath) {
             List {
                 Section("Область: \(session.title)") {
                     Text("Здесь только фото с отметкой «К удалению», которые можно удалить. Фильтр сетки не влияет на список.")
@@ -267,18 +268,33 @@ private struct CleanupView: View {
                 Section("Кандидаты: \(items.count)") {
                     if items.isEmpty { Text("Нет фото для удаления") }
                     ForEach(items) { item in
-                        HStack {
-                            PhotoTile(item: item).frame(width: 56, height: 56)
-                            Text(photoLabel(item))
-                            Spacer()
-                            Button("Не удалять") {
+                        HStack(spacing: 0) {
+                            Button {
+                                previewPath = [item.id]
+                            } label: {
+                                HStack {
+                                    PhotoTile(item: item).frame(width: 56, height: 56)
+                                    Text(photoLabel(item))
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Открыть фото: \(photoLabel(item))")
+
+                            Button {
                                 if unmark(item.id) {
                                     withAnimation { _ = excludedIDs.insert(item.id) }
                                 } else {
                                     showUnmarkError = true
                                 }
+                            } label: {
+                                Image(systemName: "arrow.uturn.backward")
+                                    .foregroundStyle(Color.accentColor)
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Rectangle())
                             }
-                            .buttonStyle(.bordered)
+                            .buttonStyle(.plain)
                             .accessibilityLabel("Не удалять: \(photoLabel(item))")
                         }
                     }
@@ -286,6 +302,18 @@ private struct CleanupView: View {
             }
             .navigationTitle("Проверка очистки")
             .navigationBarTitleDisplayMode(.inline)
+            .navigationDestination(for: String.self) { id in
+                Group {
+                    if let item = items.first(where: { $0.id == id }) {
+                        AssetImageView(asset: item.asset)
+                            .background(.black.opacity(0.12))
+                    } else {
+                        Text("Снимок больше недоступен")
+                    }
+                }
+                .navigationTitle("Фото")
+                .navigationBarTitleDisplayMode(.inline)
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Закрыть") { dismiss() } }
             }
