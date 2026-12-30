@@ -103,6 +103,7 @@ struct AssetImageView: View {
     let asset: PHAsset
     var thumbnail = false
     var onDisplay: () -> Void = {}
+    var onSwipe: ((CGSize) -> Void)?
 
     @Environment(\.displayScale) private var scale
     @StateObject private var loader = AssetImageLoader()
@@ -121,11 +122,16 @@ struct AssetImageView: View {
             let request = Request(revision: asset.revision, size: size)
             let state = loader.displayState(for: request.revision)
             ZStack {
-                if let image = state.image {
-                    Image(uiImage: image)
-                        .resizable()
-                        .aspectRatio(contentMode: thumbnail ? .fill : .fit)
-                        .allowsHitTesting(false)
+                if thumbnail {
+                    if let image = state.image {
+                        Image(uiImage: image)
+                            .resizable()
+                            .scaledToFill()
+                            .allowsHitTesting(false)
+                    }
+                } else {
+                    ZoomablePhoto(image: state.image, onSwipe: onSwipe)
+                        .id(request.revision)
                 }
                 switch state {
                 case .loading(nil) where !thumbnail:
@@ -151,6 +157,109 @@ struct AssetImageView: View {
                 if revision == request.revision { onDisplay() }
             }
             .onDisappear { loader.cancel() }
+        }
+    }
+}
+
+private struct ZoomablePhoto: UIViewRepresentable {
+    let image: UIImage?
+    let onSwipe: ((CGSize) -> Void)?
+
+    func makeUIView(context: Context) -> PhotoScrollView { PhotoScrollView() }
+
+    func updateUIView(_ view: PhotoScrollView, context: Context) {
+        view.update(image: image, onSwipe: onSwipe)
+    }
+
+    final class PhotoScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
+        private let photo = UIImageView()
+        private var fittedSize = CGSize.zero
+        private var onSwipe: ((CGSize) -> Void)?
+        private var isZoomed: Bool { zoomScale > minimumZoomScale + 0.001 }
+
+        private lazy var swipe = UIPanGestureRecognizer(target: self, action: #selector(handleSwipe(_:)))
+
+        init() {
+            super.init(frame: .zero)
+            delegate = self
+            contentInsetAdjustmentBehavior = .never
+            showsHorizontalScrollIndicator = false
+            showsVerticalScrollIndicator = false
+            maximumZoomScale = 1
+            addSubview(photo)
+
+            swipe.maximumNumberOfTouches = 1
+            swipe.delegate = self
+            addGestureRecognizer(swipe)
+            panGestureRecognizer.require(toFail: swipe)
+
+            let doubleTap = UITapGestureRecognizer(target: self, action: #selector(toggleZoom(_:)))
+            doubleTap.numberOfTapsRequired = 2
+            addGestureRecognizer(doubleTap)
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        func update(image: UIImage?, onSwipe: ((CGSize) -> Void)?) {
+            self.onSwipe = onSwipe
+            guard photo.image !== image else { return }
+            photo.image = image
+            maximumZoomScale = image == nil ? 1 : 4
+            setNeedsLayout()
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            if let size = photo.image?.size, size.width > 0, size.height > 0 {
+                let fit = min(bounds.width / size.width, bounds.height / size.height)
+                let newSize = CGSize(width: (size.width * fit).rounded(), height: (size.height * fit).rounded())
+                if fittedSize != newSize {
+                    fittedSize = newSize
+                    setZoomScale(minimumZoomScale, animated: false)
+                    photo.frame = CGRect(origin: .zero, size: fittedSize)
+                    contentSize = fittedSize
+                    contentOffset = .zero
+                }
+            }
+            centerPhoto()
+        }
+
+        func viewForZooming(in scrollView: UIScrollView) -> UIView? { photo.image == nil ? nil : photo }
+
+        func scrollViewDidZoom(_ scrollView: UIScrollView) { centerPhoto() }
+
+        private func centerPhoto() {
+            photo.center = CGPoint(x: max(bounds.width, contentSize.width) / 2,
+                                   y: max(bounds.height, contentSize.height) / 2)
+        }
+
+        override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            if gestureRecognizer === swipe { return onSwipe != nil && !isZoomed && !isZooming }
+            return super.gestureRecognizerShouldBegin(gestureRecognizer)
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+            other === pinchGestureRecognizer
+        }
+
+        @objc private func handleSwipe(_ recognizer: UIPanGestureRecognizer) {
+            guard recognizer.state == .ended, !isZoomed, !isZooming else { return }
+            let translation = recognizer.translation(in: self)
+            onSwipe?(CGSize(width: translation.x, height: translation.y))
+        }
+
+        @objc private func toggleZoom(_ recognizer: UITapGestureRecognizer) {
+            guard photo.image != nil, !isZooming else { return }
+            if isZoomed {
+                setZoomScale(minimumZoomScale, animated: true)
+            } else {
+                let tap = recognizer.location(in: photo)
+                let scale = min(2.5, maximumZoomScale)
+                let size = CGSize(width: bounds.width / scale, height: bounds.height / scale)
+                zoom(to: CGRect(x: tap.x - size.width / 2, y: tap.y - size.height / 2,
+                                width: size.width, height: size.height), animated: true)
+            }
         }
     }
 }

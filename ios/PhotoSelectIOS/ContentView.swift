@@ -429,23 +429,21 @@ private struct PhotoDetailView: View {
         let next = index.flatMap { $0 + 1 < ids.count ? ids[$0 + 1] : nil }
         return VStack(spacing: 10) {
             if let item = model.item(id: currentID), let index {
-                AssetImageView(asset: item.asset) {
+                AssetImageView(asset: item.asset, onDisplay: {
                     guard currentID == item.id, model.item(id: item.id)?.revision == item.revision else { return }
                     readyRevision = item.revision
                     model.updateReview(item.id) { $0.reviewed = true }
-                }
-                .id(item.revision)
-                .background(.black.opacity(0.12))
-                .contentShape(Rectangle())
-                .gesture(DragGesture(minimumDistance: 30).onEnded { gesture in
-                    let x = gesture.translation.width
-                    let y = gesture.translation.height
+                }, onSwipe: { translation in
+                    let x = translation.width
+                    let y = translation.height
                     if abs(x) > 45, abs(x) > abs(y) {
                         if let target = x < 0 ? next : previous { move(to: target) }
                     } else if y > 70, y > abs(x) * 1.5 {
                         dismiss()
                     }
                 })
+                .id(item.revision)
+                .background(.black.opacity(0.12))
 
                 VStack(spacing: 4) {
                     Text("\(index + 1) / \(ids.count)").monospacedDigit()
