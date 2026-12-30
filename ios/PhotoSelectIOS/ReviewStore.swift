@@ -25,13 +25,18 @@ enum CleanupRule: String, CaseIterable, Identifiable {
     }
 }
 
+struct PhotoRevision: Hashable {
+    let id: String
+    let modificationDate: Date?
+}
+
 struct CleanupPlan {
     let albumID: String?
     let rule: CleanupRule
-    let ids: [String]
+    let revisions: [PhotoRevision]
 
-    func eligibleIDs(reviews: [String: PhotoReview]) -> [String] {
-        ids.filter { id in reviews[id].map(rule.includes) == true }
+    func matches(reviews: [PhotoRevision: PhotoReview]) -> Bool {
+        !revisions.isEmpty && revisions.allSatisfy { reviews[$0].map(rule.includes) == true }
     }
 }
 
@@ -40,13 +45,20 @@ final class ReviewStore {
     private let key = "PhotoSelectIOS.reviews.v1"
     private var reviews: [String: PhotoReview] = [:]
     private let defaults: UserDefaults
+    private(set) var isAvailable = true
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        if let data = defaults.data(forKey: key) {
+        if let stored = defaults.object(forKey: key) {
+            guard let data = stored as? Data else {
+                isAvailable = false
+                logger.error("Photo reviews have an unexpected storage type")
+                return
+            }
             do {
                 reviews = try JSONDecoder().decode([String: PhotoReview].self, from: data)
             } catch {
+                isAvailable = false
                 logger.error("Cannot read photo reviews: \(error.localizedDescription, privacy: .public)")
             }
         }
@@ -58,6 +70,7 @@ final class ReviewStore {
 
     func update(_ id: String, _ change: (inout PhotoReview) -> Void) -> PhotoReview {
         let previous = review(for: id)
+        guard isAvailable else { return previous }
         var review = previous
         change(&review)
         guard review != previous else { return previous }
@@ -67,6 +80,7 @@ final class ReviewStore {
     }
 
     func remove(ids: Set<String>) {
+        guard isAvailable else { return }
         for id in ids {
             reviews.removeValue(forKey: id)
         }

@@ -32,6 +32,7 @@ struct ContentView: View {
                             Button("Проверить перед удалением", systemImage: "trash") {
                                 cleanup = CleanupSession(model: model)
                             }
+                            .disabled(!model.reviewsAvailable)
                             Button("Создать альбом из «Оставить»", systemImage: "rectangle.stack.badge.plus") {
                                 albumName = "Фотоотбор"
                                 showExport = true
@@ -83,6 +84,12 @@ struct ContentView: View {
     private var libraryView: some View {
         let visible = model.filteredItems
         return VStack(spacing: 8) {
+            if !model.reviewsAvailable {
+                Label("Не удалось прочитать сохранённые отметки. Отбор и очистка отключены, данные не перезаписаны.", systemImage: "exclamationmark.triangle")
+                    .font(.footnote)
+                    .padding(.horizontal)
+            }
+
             if model.authorizationStatus == .limited {
                 Text("Доступ только к выбранным фото")
                     .font(.footnote)
@@ -285,7 +292,7 @@ private struct CleanupView: View {
             }
             .alert("Удалить \(items.count) фото?", isPresented: $confirm) {
                 Button("Удалить", role: .destructive) {
-                    delete(CleanupPlan(albumID: session.albumID, rule: rule, ids: items.map(\.id)))
+                    delete(CleanupPlan(albumID: session.albumID, rule: rule, revisions: items.map(\.revision)))
                 }
                 Button("Отмена", role: .cancel) {}
             } message: {
@@ -304,7 +311,7 @@ private struct PhotoDetailView: View {
     let route: ReviewRoute
     @ObservedObject var model: PhotoLibraryModel
     @State private var currentID: String
-    @State private var readyID: String?
+    @State private var readyRevision: PhotoRevision?
     @State private var comparisonID: String?
 
     init(route: ReviewRoute, model: PhotoLibraryModel) {
@@ -321,11 +328,11 @@ private struct PhotoDetailView: View {
         return VStack(spacing: 10) {
             if let item = model.item(id: currentID), let index {
                 AssetImageView(asset: item.asset) {
-                    guard currentID == item.id else { return }
-                    readyID = item.id
+                    guard currentID == item.id, model.item(id: item.id)?.revision == item.revision else { return }
+                    readyRevision = item.revision
                     model.updateReview(item.id) { $0.reviewed = true }
                 }
-                .id(item.id)
+                .id(item.revision)
                 .background(.black.opacity(0.12))
                 .contentShape(Rectangle())
                 .gesture(DragGesture(minimumDistance: 30).onEnded { gesture in
@@ -367,7 +374,7 @@ private struct PhotoDetailView: View {
                     }
                     .buttonStyle(.bordered)
                 }
-                .disabled(readyID != item.id || model.isWorking)
+                .disabled(readyRevision != item.revision || model.isWorking || !model.reviewsAvailable)
                 .padding(.bottom, 8)
             } else {
                 Text("Снимок больше недоступен")
@@ -385,7 +392,7 @@ private struct PhotoDetailView: View {
     }
 
     private func move(to target: String) {
-        readyID = nil
+        readyRevision = nil
         currentID = target
     }
 }

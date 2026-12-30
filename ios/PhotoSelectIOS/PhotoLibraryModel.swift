@@ -6,6 +6,13 @@ struct PhotoAssetItem: Identifiable {
     var review: PhotoReview
 
     var id: String { asset.localIdentifier }
+    var revision: PhotoRevision { asset.revision }
+}
+
+extension PHAsset {
+    var revision: PhotoRevision {
+        PhotoRevision(id: localIdentifier, modificationDate: modificationDate)
+    }
 }
 
 enum PhotoFilter: String, CaseIterable, Identifiable {
@@ -49,6 +56,7 @@ final class PhotoLibraryModel: NSObject, ObservableObject, PHPhotoLibraryChangeO
     private var isObserving = false
 
     var hasAccess: Bool { authorizationStatus == .authorized || authorizationStatus == .limited }
+    var reviewsAvailable: Bool { reviewStore.isAvailable }
     var filteredItems: [PhotoAssetItem] { items.filter { filter.includes($0.review) } }
     var keptItems: [PhotoAssetItem] { items.filter(\.review.keep) }
     var albumTitle: String {
@@ -121,7 +129,7 @@ final class PhotoLibraryModel: NSObject, ObservableObject, PHPhotoLibraryChangeO
     }
 
     func updateReview(_ id: String, _ change: (inout PhotoReview) -> Void) {
-        guard let index = indices[id], !isWorking else { return }
+        guard reviewsAvailable, let index = indices[id], !isWorking else { return }
         let review = reviewStore.update(id, change)
         if items[index].review != review { items[index].review = review }
     }
@@ -131,19 +139,19 @@ final class PhotoLibraryModel: NSObject, ObservableObject, PHPhotoLibraryChangeO
     }
 
     func delete(_ plan: CleanupPlan) async {
-        guard !isWorking else { return }
+        guard reviewsAvailable, !isWorking else { return }
         refresh()
         guard hasAccess, albumID == plan.albumID else {
             statusMessage = "Доступ или альбом изменились. Откройте список очистки заново."
             return
         }
-        let reviews = Dictionary(uniqueKeysWithValues: plan.ids.compactMap { id in item(id: id).map { (id, $0.review) } })
-        let assets = plan.eligibleIDs(reviews: reviews).compactMap { item(id: $0)?.asset }
-            .filter { $0.canPerform(.delete) }
-        guard !assets.isEmpty, assets.count == plan.ids.count else {
+        let candidates = plan.revisions.compactMap { item(id: $0.id) }.filter { $0.asset.canPerform(.delete) }
+        let reviews = Dictionary(candidates.map { ($0.revision, $0.review) }, uniquingKeysWith: { first, _ in first })
+        guard plan.matches(reviews: reviews) else {
             statusMessage = "Список изменился. Проверьте кандидатов на удаление заново."
             return
         }
+        let assets = candidates.map(\.asset)
 
         isWorking = true
         defer { isWorking = false }

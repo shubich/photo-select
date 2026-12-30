@@ -26,9 +26,9 @@ private final class AssetImageLoader: ObservableObject {
             let cancelled = info?[PHImageCancelledKey] as? Bool == true
             let degraded = info?[PHImageResultIsDegradedKey] as? Bool == true
             Task { @MainActor in
-                guard let self, self.generation == current, !cancelled, !degraded else { return }
+                guard let self, self.generation == current, cancelled || !degraded else { return }
                 self.requestID = nil
-                self.state = image.map(State.ready) ?? .unavailable
+                self.state = cancelled ? .unavailable : image.map(State.ready) ?? .unavailable
             }
         }
     }
@@ -48,9 +48,15 @@ struct AssetImageView: View {
     @Environment(\.displayScale) private var scale
     @StateObject private var loader = AssetImageLoader()
 
+    private struct Request: Equatable {
+        let revision: PhotoRevision
+        let size: CGSize
+    }
+
     var body: some View {
         GeometryReader { proxy in
             let size = CGSize(width: max(1, proxy.size.width * scale), height: max(1, proxy.size.height * scale))
+            let request = Request(revision: asset.revision, size: size)
             Group {
                 switch loader.state {
                 case .loading:
@@ -74,7 +80,7 @@ struct AssetImageView: View {
             .frame(width: proxy.size.width, height: proxy.size.height)
             .clipped()
             .onAppear { loader.load(asset, size: size, thumbnail: thumbnail) }
-            .onChange(of: size) { loader.load(asset, size: $0, thumbnail: thumbnail) }
+            .onChange(of: request) { loader.load(asset, size: $0.size, thumbnail: thumbnail) }
             .onDisappear { loader.cancel() }
         }
     }
