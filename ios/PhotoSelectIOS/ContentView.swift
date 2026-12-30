@@ -9,6 +9,8 @@ struct ContentView: View {
     @State private var reviewRoute: ReviewRoute?
     @State private var cleanup: CleanupSession?
     @State private var pendingDeletion: CleanupPlan?
+    @State private var thumbnailSizeIndex = 1
+    private let thumbnailSizes: [CGFloat] = [60, 104, 155, 235]
 
     var body: some View {
         NavigationStack {
@@ -118,13 +120,21 @@ struct ContentView: View {
                 Spacer()
             } else {
                 ScrollView {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 104), spacing: 8)], spacing: 8) {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: thumbnailSizes[thumbnailSizeIndex]), spacing: 8)], spacing: 8) {
                         ForEach(visible) { item in
                             Button {
                                 reviewRoute = ReviewRoute(id: item.id, ids: visible.map(\.id))
                             } label: {
                                 PhotoTile(item: item)
+                                    .contentShape(Rectangle())
                             }
+                            .simultaneousGesture(MagnificationGesture(minimumScaleDelta: 0.12).onEnded { magnification in
+                                if magnification >= 1.15, thumbnailSizeIndex < thumbnailSizes.count - 1 {
+                                    thumbnailSizeIndex += 1
+                                } else if magnification <= 0.85, thumbnailSizeIndex > 0 {
+                                    thumbnailSizeIndex -= 1
+                                }
+                            })
                             .buttonStyle(.plain)
                             .accessibilityLabel(photoLabel(item))
                             .accessibilityValue(reviewLabel(item.review))
