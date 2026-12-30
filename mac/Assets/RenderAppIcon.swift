@@ -24,10 +24,11 @@ func rounded(_ rect: CGRect, _ radius: CGFloat) -> CGPath {
     CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil)
 }
 
-func render(size: Int) throws -> CGImage {
+func render(size: Int, fullBleed: Bool = false) throws -> CGImage {
+    let alpha: CGImageAlphaInfo = fullBleed ? .noneSkipLast : .premultipliedLast
     guard let ctx = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8,
                               bytesPerRow: 0, space: colorSpace,
-                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
+                              bitmapInfo: alpha.rawValue) else {
         throw IconError.bitmap
     }
     let scale = CGFloat(size) / 1024
@@ -63,14 +64,17 @@ func render(size: Int) throws -> CGImage {
         ctx.restoreGState()
     }
 
-    let tile = rounded(CGRect(x: 96, y: 96, width: 832, height: 832), 184)
-    shadowed(tile, color(0x132a51), blur: 32, offset: -15 * scale)
+    let tile = fullBleed ? CGPath(rect: CGRect(x: 0, y: 0, width: 1024, height: 1024), transform: nil)
+                         : rounded(CGRect(x: 96, y: 96, width: 832, height: 832), 184)
+    if !fullBleed { shadowed(tile, color(0x132a51), blur: 32, offset: -15 * scale) }
     try gradient(tile, 0x2b6276, 0x182549, CGPoint(x: 265, y: 900), CGPoint(x: 730, y: 125))
-    let rim = rounded(CGRect(x: 98, y: 98, width: 828, height: 828), 182)
-    ctx.setStrokeColor(color(0xffffff, alpha: 0.17))
-    ctx.setLineWidth(4)
-    ctx.addPath(rim)
-    ctx.strokePath()
+    if !fullBleed {
+        let rim = rounded(CGRect(x: 98, y: 98, width: 828, height: 828), 182)
+        ctx.setStrokeColor(color(0xffffff, alpha: 0.17))
+        ctx.setLineWidth(4)
+        ctx.addPath(rim)
+        ctx.strokePath()
+    }
 
     ctx.saveGState()
     ctx.translateBy(x: 492, y: 567)
@@ -110,15 +114,22 @@ func render(size: Int) throws -> CGImage {
     return image
 }
 
-for points in [16, 32, 128, 256, 512] {
-    for scale in [1, 2] {
-        let suffix = scale == 2 ? "@2x" : ""
-        let url = output.appendingPathComponent("icon_\(points)x\(points)\(suffix).png")
-        let image = try render(size: points * scale)
-        guard let png = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil) else {
-            throw IconError.png(url)
+func savePNG(_ image: CGImage, as filename: String) throws {
+    let url = output.appendingPathComponent(filename)
+    guard let png = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil) else {
+        throw IconError.png(url)
+    }
+    CGImageDestinationAddImage(png, image, nil)
+    guard CGImageDestinationFinalize(png) else { throw IconError.png(url) }
+}
+
+if CommandLine.arguments.dropFirst(2).first == "--ios" {
+    try savePNG(render(size: 1024, fullBleed: true), as: "AppIcon.png")
+} else {
+    for points in [16, 32, 128, 256, 512] {
+        for scale in [1, 2] {
+            let suffix = scale == 2 ? "@2x" : ""
+            try savePNG(render(size: points * scale), as: "icon_\(points)x\(points)\(suffix).png")
         }
-        CGImageDestinationAddImage(png, image, nil)
-        guard CGImageDestinationFinalize(png) else { throw IconError.png(url) }
     }
 }

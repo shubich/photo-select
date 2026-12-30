@@ -346,6 +346,12 @@ private struct PhotoDetailView: View {
                 }
 
                 HStack {
+                    Button("Назад") {
+                        if let previous { move(to: previous) }
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(previous == nil)
+
                     if item.review.markedForDeletion {
                         Button("Снять отметку", systemImage: "arrow.uturn.backward") {
                             model.updateReview(item.id) { $0.markedForDeletion = false }
@@ -362,7 +368,7 @@ private struct PhotoDetailView: View {
                         .disabled(readyRevision != item.revision || model.isWorking || !model.reviewsAvailable || !item.asset.canPerform(.delete))
                         .accessibilityHint("Помечает фото и листает дальше. Удаление подтверждается отдельно.")
                     }
-                    Button("Дальше", systemImage: "chevron.right") {
+                    Button("Дальше") {
                         if let next { move(to: next) }
                     }
                     .buttonStyle(.borderedProminent)
