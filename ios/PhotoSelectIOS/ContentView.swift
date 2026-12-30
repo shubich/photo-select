@@ -10,7 +10,6 @@ struct ContentView: View {
     @State private var cleanup: CleanupSession?
     @State private var pendingDeletion: CleanupPlan?
     @State private var thumbnailSizeIndex = 1
-    private let thumbnailSizes: [CGFloat] = [60, 104, 155, 235]
 
     var body: some View {
         NavigationStack {
@@ -122,28 +121,36 @@ struct ContentView: View {
                     .foregroundStyle(.secondary)
                 Spacer()
             } else {
-                ScrollView {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: thumbnailSizes[thumbnailSizeIndex]), spacing: 8)], spacing: 8) {
-                        ForEach(visible) { item in
-                            Button {
-                                reviewRoute = ReviewRoute(id: item.id, ids: visible.map(\.id))
-                            } label: {
-                                PhotoTile(item: item)
-                                    .contentShape(Rectangle())
-                            }
-                            .simultaneousGesture(MagnificationGesture(minimumScaleDelta: 0.12).onEnded { magnification in
-                                if magnification >= 1.15, thumbnailSizeIndex < thumbnailSizes.count - 1 {
-                                    thumbnailSizeIndex += 1
-                                } else if magnification <= 0.85, thumbnailSizeIndex > 0 {
-                                    thumbnailSizeIndex -= 1
-                                }
-                            })
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(photoLabel(item))
-                            .accessibilityValue(reviewLabel(item.review))
+                photoGrid(visible)
+            }
+        }
+    }
+
+    private func photoGrid(_ items: [PhotoAssetItem]) -> some View {
+        GeometryReader { proxy in
+            let standard = max(3, Int((proxy.size.width - 8) / 112))
+            let counts = [standard * 2, standard, (standard * 2 + 1) / 3, standard / 2]
+            let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: counts[thumbnailSizeIndex])
+            ScrollView {
+                LazyVGrid(columns: columns, spacing: 8) {
+                    ForEach(items) { item in
+                        Button {
+                            reviewRoute = ReviewRoute(id: item.id, ids: items.map(\.id))
+                        } label: {
+                            PhotoTile(item: item)
+                                .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(photoLabel(item))
+                        .accessibilityValue(reviewLabel(item.review))
                     }
-                    .padding(8)
+                }
+                .padding(8)
+                .background {
+                    GridPinchCapture { scale in
+                        let step = scale > 1 ? 1 : -1
+                        thumbnailSizeIndex = min(max(thumbnailSizeIndex + step, 0), counts.count - 1)
+                    }
                 }
             }
         }
@@ -171,6 +178,60 @@ struct ContentView: View {
         }
         .multilineTextAlignment(.center)
         .padding()
+    }
+}
+
+private struct GridPinchCapture: UIViewRepresentable {
+    let onPinch: (CGFloat) -> Void
+
+    func makeUIView(context: Context) -> AnchorView {
+        let view = AnchorView()
+        view.isUserInteractionEnabled = false
+        view.onPinch = onPinch
+        return view
+    }
+
+    func updateUIView(_ view: AnchorView, context: Context) {
+        view.onPinch = onPinch
+    }
+
+    static func dismantleUIView(_ view: AnchorView, coordinator: ()) {
+        view.pinch.view?.removeGestureRecognizer(view.pinch)
+    }
+
+    final class AnchorView: UIView, UIGestureRecognizerDelegate {
+        var onPinch: ((CGFloat) -> Void)?
+        private var handled = false
+
+        lazy var pinch: UIPinchGestureRecognizer = {
+            let recognizer = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
+            recognizer.delegate = self
+            return recognizer
+        }()
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            // A single recognizer must see touches that start on different tiles.
+            var ancestor = window == nil ? nil : superview
+            while let view = ancestor, !(view is UIScrollView) { ancestor = view.superview }
+            guard pinch.view !== ancestor else { return }
+            pinch.view?.removeGestureRecognizer(pinch)
+            ancestor?.addGestureRecognizer(pinch)
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+            // SwiftUI can use its own gesture recognizers in addition to the scroll view's pan.
+            true
+        }
+
+        @objc private func handlePinch(_ recognizer: UIPinchGestureRecognizer) {
+            if recognizer.state == .began { handled = false }
+            guard !handled, recognizer.state == .began || recognizer.state == .changed || recognizer.state == .ended,
+                  recognizer.scale >= 1.15 || recognizer.scale <= 0.85 else { return }
+            handled = true
+            onPinch?(recognizer.scale)
+        }
     }
 }
 
