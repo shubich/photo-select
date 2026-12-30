@@ -1,93 +1,81 @@
 import Photos
 import SwiftUI
-import UIKit
 
 @MainActor
-final class AssetImageLoader: ObservableObject {
-    @Published var image: UIImage?
+private final class AssetImageLoader: ObservableObject {
+    enum State {
+        case loading, unavailable, ready(UIImage)
+    }
 
-    private let manager = PHCachingImageManager()
+    @Published private(set) var state: State = .loading
+    private static let manager = PHCachingImageManager()
     private var requestID: PHImageRequestID?
+    private var generation = 0
 
-    func load(id: String, targetSize: CGSize, mode: PHImageContentMode) {
-        if let requestID {
-            manager.cancelImageRequest(requestID)
-        }
-
-        let result = PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil)
-        guard let asset = result.firstObject else {
-            image = nil
-            return
-        }
-
+    func load(_ asset: PHAsset, size: CGSize, thumbnail: Bool) {
+        cancel()
+        state = .loading
+        let current = generation
         let options = PHImageRequestOptions()
-        options.deliveryMode = .opportunistic
+        options.deliveryMode = .highQualityFormat
         options.resizeMode = .fast
-        options.isNetworkAccessAllowed = true
-
-        requestID = manager.requestImage(for: asset, targetSize: targetSize, contentMode: mode, options: options) { [weak self] image, _ in
+        options.isNetworkAccessAllowed = !thumbnail
+        requestID = Self.manager.requestImage(
+            for: asset, targetSize: size, contentMode: thumbnail ? .aspectFill : .aspectFit, options: options
+        ) { [weak self] image, info in
+            let cancelled = info?[PHImageCancelledKey] as? Bool == true
+            let degraded = info?[PHImageResultIsDegradedKey] as? Bool == true
             Task { @MainActor in
-                self?.image = image
+                guard let self, self.generation == current, !cancelled, !degraded else { return }
+                self.requestID = nil
+                self.state = image.map(State.ready) ?? .unavailable
             }
         }
     }
+
+    func cancel() {
+        generation += 1
+        if let requestID { Self.manager.cancelImageRequest(requestID) }
+        requestID = nil
+    }
 }
 
-struct AssetThumbnailView: View {
-    let id: String
+struct AssetImageView: View {
+    let asset: PHAsset
+    var thumbnail = false
+    var onDisplay: () -> Void = {}
 
+    @Environment(\.displayScale) private var scale
     @StateObject private var loader = AssetImageLoader()
 
     var body: some View {
         GeometryReader { proxy in
+            let size = CGSize(width: max(1, proxy.size.width * scale), height: max(1, proxy.size.height * scale))
             Group {
-                if let image = loader.image {
+                switch loader.state {
+                case .loading:
+                    ProgressView()
+                case .unavailable:
+                    if thumbnail {
+                        Image(systemName: "photo").accessibilityLabel("Миниатюра недоступна")
+                    } else {
+                        VStack(spacing: 8) {
+                            Text("Не удалось загрузить фото")
+                            Button("Повторить") { loader.load(asset, size: size, thumbnail: false) }
+                        }
+                    }
+                case .ready(let image):
                     Image(uiImage: image)
                         .resizable()
-                        .scaledToFill()
-                } else {
-                    ProgressView()
+                        .aspectRatio(contentMode: thumbnail ? .fill : .fit)
+                        .onAppear(perform: onDisplay)
                 }
             }
             .frame(width: proxy.size.width, height: proxy.size.height)
             .clipped()
-            .onAppear {
-                let scale = UIScreen.main.scale
-                loader.load(
-                    id: id,
-                    targetSize: CGSize(width: proxy.size.width * scale, height: proxy.size.height * scale),
-                    mode: .aspectFill
-                )
-            }
-        }
-    }
-}
-
-struct AssetFullImageView: View {
-    let id: String
-
-    @StateObject private var loader = AssetImageLoader()
-
-    var body: some View {
-        GeometryReader { proxy in
-            Group {
-                if let image = loader.image {
-                    Image(uiImage: image)
-                        .resizable()
-                        .scaledToFit()
-                } else {
-                    ProgressView()
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .onAppear {
-                let scale = UIScreen.main.scale
-                loader.load(
-                    id: id,
-                    targetSize: CGSize(width: proxy.size.width * scale, height: proxy.size.height * scale),
-                    mode: .aspectFit
-                )
-            }
+            .onAppear { loader.load(asset, size: size, thumbnail: thumbnail) }
+            .onChange(of: size) { loader.load(asset, size: $0, thumbnail: thumbnail) }
+            .onDisappear { loader.cancel() }
         }
     }
 }

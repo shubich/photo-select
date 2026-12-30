@@ -1,36 +1,17 @@
-import Foundation
+import Combine
 import Photos
 
-struct PhotoAssetItem: Identifiable, Equatable {
-    let id: String
-    let filename: String
-    let creationDate: Date?
-    let pixelWidth: Int
-    let pixelHeight: Int
-    var keep: Bool
-    var rating: Int
-    var reviewed: Bool
+struct PhotoAssetItem: Identifiable {
+    let asset: PHAsset
+    var review: PhotoReview
 
-    init(asset: PHAsset, review: PhotoReview) {
-        id = asset.localIdentifier
-        filename = asset.value(forKey: "filename") as? String ?? "Фото"
-        creationDate = asset.creationDate
-        pixelWidth = asset.pixelWidth
-        pixelHeight = asset.pixelHeight
-        keep = review.keep
-        rating = review.rating
-        reviewed = review.reviewed
-    }
+    var id: String { asset.localIdentifier }
 }
 
 enum PhotoFilter: String, CaseIterable, Identifiable {
-    case all
-    case unreviewed
-    case kept
-    case rated
-    case lowRated
+    case all, unreviewed, kept, rated, lowRated
 
-    var id: String { rawValue }
+    var id: Self { self }
 
     var title: String {
         switch self {
@@ -38,148 +19,176 @@ enum PhotoFilter: String, CaseIterable, Identifiable {
         case .unreviewed: "Не просмотрено"
         case .kept: "Оставить"
         case .rated: "С оценкой"
-        case .lowRated: "1-2 звезды"
+        case .lowRated: "1–2 звезды"
+        }
+    }
+
+    func includes(_ review: PhotoReview) -> Bool {
+        switch self {
+        case .all: true
+        case .unreviewed: !review.reviewed
+        case .kept: review.keep
+        case .rated: review.rating > 0
+        case .lowRated: (1...2).contains(review.rating)
         }
     }
 }
 
 @MainActor
-final class PhotoLibraryModel: ObservableObject {
-    @Published var authorizationStatus: PHAuthorizationStatus = .notDetermined
-    @Published var items: [PhotoAssetItem] = []
+final class PhotoLibraryModel: NSObject, ObservableObject, PHPhotoLibraryChangeObserver {
+    @Published private(set) var authorizationStatus: PHAuthorizationStatus = .notDetermined
+    @Published private(set) var items: [PhotoAssetItem] = []
+    @Published private(set) var albums: [PHAssetCollection] = []
+    @Published private(set) var albumID: String?
     @Published var filter: PhotoFilter = .all
-    @Published var selectedID: String?
     @Published var statusMessage: String?
-    @Published var isWorking = false
+    @Published private(set) var isWorking = false
 
     private let reviewStore = ReviewStore()
+    private var indices: [String: Int] = [:]
+    private var isObserving = false
 
-    var filteredItems: [PhotoAssetItem] {
-        switch filter {
-        case .all:
-            items
-        case .unreviewed:
-            items.filter { !$0.reviewed }
-        case .kept:
-            items.filter(\.keep)
-        case .rated:
-            items.filter { $0.rating > 0 }
-        case .lowRated:
-            items.filter { (1...2).contains($0.rating) }
-        }
+    var hasAccess: Bool { authorizationStatus == .authorized || authorizationStatus == .limited }
+    var filteredItems: [PhotoAssetItem] { items.filter { filter.includes($0.review) } }
+    var keptItems: [PhotoAssetItem] { items.filter(\.review.keep) }
+    var albumTitle: String {
+        if authorizationStatus == .limited { return "Доступные фото" }
+        guard let album = albums.first(where: { $0.localIdentifier == albumID }) else { return "Вся медиатека" }
+        return album.localizedTitle ?? "Без названия"
     }
 
-    var reviewedWithoutKeepCandidates: [PhotoAssetItem] {
-        items.filter { $0.reviewed && !$0.keep }
-    }
-
-    var lowRatedCandidates: [PhotoAssetItem] {
-        items.filter { (1...2).contains($0.rating) && !$0.keep }
-    }
-
-    func start() {
+    func refresh() {
         authorizationStatus = PHPhotoLibrary.authorizationStatus(for: .readWrite)
-        if authorizationStatus == .authorized || authorizationStatus == .limited {
-            loadAssets()
+        if hasAccess && !isObserving {
+            PHPhotoLibrary.shared().register(self)
+            isObserving = true
         }
+        loadAlbums()
+        loadAssets()
     }
 
-    func requestAccess() {
-        PHPhotoLibrary.requestAuthorization(for: .readWrite) { [weak self] status in
-            Task { @MainActor in
-                self?.authorizationStatus = status
-                if status == .authorized || status == .limited {
-                    self?.loadAssets()
-                }
-            }
-        }
+    func requestAccess() async {
+        _ = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
+        refresh()
     }
 
-    func loadAssets() {
+    nonisolated func photoLibraryDidChange(_ changeInstance: PHChange) {
+        Task { @MainActor [weak self] in self?.refresh() }
+    }
+
+    func selectAlbum(_ id: String?) {
+        guard albumID != id else { return }
+        albumID = id
+        loadAssets()
+    }
+
+    private func loadAlbums() {
+        var loaded: [PHAssetCollection] = []
+        if authorizationStatus == .authorized {
+            let result = PHAssetCollection.fetchAssetCollections(with: .album, subtype: .albumRegular, options: nil)
+            result.enumerateObjects { album, _, _ in loaded.append(album) }
+        }
+        albums = loaded.sorted {
+            ($0.localizedTitle ?? "").localizedStandardCompare($1.localizedTitle ?? "") == .orderedAscending
+        }
+        if !albums.contains(where: { $0.localIdentifier == albumID }) { albumID = nil }
+    }
+
+    private func fetchAssets(in album: PHAssetCollection?) -> PHFetchResult<PHAsset> {
         let options = PHFetchOptions()
         options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
-        let fetchResult = PHAsset.fetchAssets(with: .image, options: options)
+        if let album {
+            options.predicate = NSPredicate(format: "mediaType == %d", PHAssetMediaType.image.rawValue)
+            return PHAsset.fetchAssets(in: album, options: options)
+        }
+        return PHAsset.fetchAssets(with: .image, options: options)
+    }
 
+    private func loadAssets() {
         var loaded: [PhotoAssetItem] = []
-        fetchResult.enumerateObjects { [reviewStore] asset, _, _ in
-            loaded.append(PhotoAssetItem(asset: asset, review: reviewStore.review(for: asset.localIdentifier)))
+        if hasAccess {
+            let album = albums.first { $0.localIdentifier == albumID }
+            fetchAssets(in: album).enumerateObjects { [reviewStore] asset, _, _ in
+                loaded.append(PhotoAssetItem(asset: asset, review: reviewStore.review(for: asset.localIdentifier)))
+            }
         }
-
+        indices = Dictionary(uniqueKeysWithValues: loaded.enumerated().map { ($1.id, $0) })
         items = loaded
-        if selectedID == nil || !loaded.contains(where: { $0.id == selectedID }) {
-            selectedID = loaded.first?.id
-        }
-        statusMessage = loaded.isEmpty ? "В медиатеке не найдено изображений." : nil
     }
 
     func item(id: String) -> PhotoAssetItem? {
-        items.first { $0.id == id }
+        indices[id].map { items[$0] }
     }
 
-    func markReviewed(_ id: String) {
-        updateReview(id) { $0.reviewed = true }
-    }
-
-    func toggleKeep(_ id: String) {
-        updateReview(id) {
-            $0.keep.toggle()
-            $0.reviewed = true
-        }
-    }
-
-    func setRating(_ rating: Int, for id: String) {
-        updateReview(id) {
-            $0.rating = max(0, min(5, rating))
-            $0.reviewed = true
-        }
-    }
-
-    func deleteReviewedWithoutKeep() {
-        delete(reviewedWithoutKeepCandidates)
-    }
-
-    func deleteLowRated() {
-        delete(lowRatedCandidates)
-    }
-
-    private func updateReview(_ id: String, change: (inout PhotoReview) -> Void) {
+    func updateReview(_ id: String, _ change: (inout PhotoReview) -> Void) {
+        guard let index = indices[id], !isWorking else { return }
         let review = reviewStore.update(id, change)
-        guard let index = items.firstIndex(where: { $0.id == id }) else { return }
-        items[index].keep = review.keep
-        items[index].rating = review.rating
-        items[index].reviewed = review.reviewed
+        if items[index].review != review { items[index].review = review }
     }
 
-    private func delete(_ candidates: [PhotoAssetItem]) {
-        let ids = candidates.map(\.id)
-        guard !ids.isEmpty else { return }
+    func cleanupCandidates(for rule: CleanupRule) -> [PhotoAssetItem] {
+        items.filter { rule.includes($0.review) && $0.asset.canPerform(.delete) }
+    }
 
-        let fetchResult = PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil)
-        var assets: [PHAsset] = []
-        fetchResult.enumerateObjects { asset, _, _ in
-            assets.append(asset)
+    func delete(_ plan: CleanupPlan) async {
+        guard !isWorking else { return }
+        refresh()
+        guard hasAccess, albumID == plan.albumID else {
+            statusMessage = "Доступ или альбом изменились. Откройте список очистки заново."
+            return
         }
-        guard !assets.isEmpty else { return }
+        let reviews = Dictionary(uniqueKeysWithValues: plan.ids.compactMap { id in item(id: id).map { (id, $0.review) } })
+        let assets = plan.eligibleIDs(reviews: reviews).compactMap { item(id: $0)?.asset }
+            .filter { $0.canPerform(.delete) }
+        guard !assets.isEmpty, assets.count == plan.ids.count else {
+            statusMessage = "Список изменился. Проверьте кандидатов на удаление заново."
+            return
+        }
 
         isWorking = true
-        PHPhotoLibrary.shared().performChanges {
-            PHAssetChangeRequest.deleteAssets(assets as NSArray)
-        } completionHandler: { [weak self] success, error in
-            Task { @MainActor in
-                guard let self else { return }
-                self.isWorking = false
-                if success {
-                    let deletedIDs = Set(ids)
-                    self.reviewStore.remove(ids: deletedIDs)
-                    self.items.removeAll { deletedIDs.contains($0.id) }
-                    if let selectedID = self.selectedID, deletedIDs.contains(selectedID) {
-                        self.selectedID = self.filteredItems.first?.id
-                    }
-                    self.statusMessage = "Удалено через Фото: \(deletedIDs.count)."
-                } else {
-                    self.statusMessage = error?.localizedDescription ?? "Удаление отменено или не выполнено."
-                }
+        defer { isWorking = false }
+        do {
+            try await PHPhotoLibrary.shared().performChanges {
+                PHAssetChangeRequest.deleteAssets(assets as NSArray)
             }
+            reviewStore.remove(ids: Set(assets.map(\.localIdentifier)))
+            refresh()
+            statusMessage = "Удалено: \(assets.count). Восстановить снимки можно в «Фото» → «Недавно удалённые»."
+        } catch {
+            statusMessage = "Снимки не удалены: \(error.localizedDescription)"
+        }
+    }
+
+    func exportKept(toAlbumNamed name: String) async {
+        guard !isWorking else { return }
+        let originalAlbumID = albumID
+        refresh()
+        guard authorizationStatus == .authorized, albumID == originalAlbumID else {
+            statusMessage = "Для создания альбома нужен полный доступ к Фото и доступ к исходному альбому."
+            return
+        }
+        let assets = keptItems.map(\.asset)
+        guard !assets.isEmpty else {
+            statusMessage = "Нет снимков с отметкой «Оставить»."
+            return
+        }
+        let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else {
+            statusMessage = "Введите название нового альбома."
+            return
+        }
+
+        isWorking = true
+        defer { isWorking = false }
+        do {
+            try await PHPhotoLibrary.shared().performChanges {
+                PHAssetCollectionChangeRequest.creationRequestForAssetCollection(withTitle: title)
+                    .addAssets(assets as NSArray)
+            }
+            refresh()
+            statusMessage = "Альбом «\(title)» создан: \(assets.count) фото."
+        } catch {
+            statusMessage = "Не удалось создать альбом: \(error.localizedDescription)"
         }
     }
 }

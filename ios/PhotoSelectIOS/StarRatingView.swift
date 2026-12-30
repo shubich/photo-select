@@ -13,9 +13,10 @@ struct StarRatingView: View {
                     Image(systemName: value <= rating ? "star.fill" : "star")
                         .font(.title2)
                         .foregroundStyle(value <= rating ? .yellow : .secondary)
+                        .frame(minWidth: 44, minHeight: 44)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("\(value) звезд")
+                .accessibilityLabel(value == rating ? "Снять оценку" : "Оценка \(value) из 5")
             }
         }
     }
