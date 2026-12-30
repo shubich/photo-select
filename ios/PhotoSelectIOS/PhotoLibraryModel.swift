@@ -16,7 +16,7 @@ extension PHAsset {
 }
 
 enum PhotoFilter: String, CaseIterable, Identifiable {
-    case all, unreviewed, kept, rated, lowRated
+    case all, unreviewed, markedForDeletion
 
     var id: Self { self }
 
@@ -24,9 +24,7 @@ enum PhotoFilter: String, CaseIterable, Identifiable {
         switch self {
         case .all: "Все"
         case .unreviewed: "Не просмотрено"
-        case .kept: "Оставить"
-        case .rated: "С оценкой"
-        case .lowRated: "1–2 звезды"
+        case .markedForDeletion: "К удалению"
         }
     }
 
@@ -34,9 +32,7 @@ enum PhotoFilter: String, CaseIterable, Identifiable {
         switch self {
         case .all: true
         case .unreviewed: !review.reviewed
-        case .kept: review.keep
-        case .rated: review.rating > 0
-        case .lowRated: (1...2).contains(review.rating)
+        case .markedForDeletion: review.markedForDeletion
         }
     }
 }
@@ -58,7 +54,9 @@ final class PhotoLibraryModel: NSObject, ObservableObject, PHPhotoLibraryChangeO
     var hasAccess: Bool { authorizationStatus == .authorized || authorizationStatus == .limited }
     var reviewsAvailable: Bool { reviewStore.isAvailable }
     var filteredItems: [PhotoAssetItem] { items.filter { filter.includes($0.review) } }
-    var keptItems: [PhotoAssetItem] { items.filter(\.review.keep) }
+    var cleanupCandidates: [PhotoAssetItem] {
+        items.filter { $0.review.markedForDeletion && $0.asset.canPerform(.delete) }
+    }
     var albumTitle: String {
         if authorizationStatus == .limited { return "Доступные фото" }
         guard let album = albums.first(where: { $0.localIdentifier == albumID }) else { return "Вся медиатека" }
@@ -134,10 +132,6 @@ final class PhotoLibraryModel: NSObject, ObservableObject, PHPhotoLibraryChangeO
         if items[index].review != review { items[index].review = review }
     }
 
-    func cleanupCandidates(for rule: CleanupRule) -> [PhotoAssetItem] {
-        items.filter { rule.includes($0.review) && $0.asset.canPerform(.delete) }
-    }
-
     func delete(_ plan: CleanupPlan) async {
         guard reviewsAvailable, !isWorking else { return }
         refresh()
@@ -164,39 +158,6 @@ final class PhotoLibraryModel: NSObject, ObservableObject, PHPhotoLibraryChangeO
             statusMessage = "Удалено: \(assets.count). Восстановить снимки можно в «Фото» → «Недавно удалённые»."
         } catch {
             statusMessage = "Снимки не удалены: \(error.localizedDescription)"
-        }
-    }
-
-    func exportKept(toAlbumNamed name: String) async {
-        guard !isWorking else { return }
-        let originalAlbumID = albumID
-        refresh()
-        guard authorizationStatus == .authorized, albumID == originalAlbumID else {
-            statusMessage = "Для создания альбома нужен полный доступ к Фото и доступ к исходному альбому."
-            return
-        }
-        let assets = keptItems.map(\.asset)
-        guard !assets.isEmpty else {
-            statusMessage = "Нет снимков с отметкой «Оставить»."
-            return
-        }
-        let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !title.isEmpty else {
-            statusMessage = "Введите название нового альбома."
-            return
-        }
-
-        isWorking = true
-        defer { isWorking = false }
-        do {
-            try await PHPhotoLibrary.shared().performChanges {
-                PHAssetCollectionChangeRequest.creationRequestForAssetCollection(withTitle: title)
-                    .addAssets(assets as NSArray)
-            }
-            refresh()
-            statusMessage = "Альбом «\(title)» создан: \(assets.count) фото."
-        } catch {
-            statusMessage = "Не удалось создать альбом: \(error.localizedDescription)"
         }
     }
 }

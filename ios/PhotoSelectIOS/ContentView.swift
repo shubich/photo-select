@@ -6,14 +6,12 @@ struct ContentView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
     @StateObject private var model = PhotoLibraryModel()
-    @State private var path: [ReviewRoute] = []
+    @State private var reviewRoute: ReviewRoute?
     @State private var cleanup: CleanupSession?
     @State private var pendingDeletion: CleanupPlan?
-    @State private var showExport = false
-    @State private var albumName = ""
 
     var body: some View {
-        NavigationStack(path: $path) {
+        NavigationStack {
             Group {
                 if model.hasAccess {
                     libraryView
@@ -22,9 +20,7 @@ struct ContentView: View {
                 }
             }
             .navigationTitle("PhotoSelect")
-            .navigationDestination(for: ReviewRoute.self) { route in
-                PhotoDetailView(route: route, model: model)
-            }
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 if model.hasAccess {
                     ToolbarItem(placement: .navigationBarTrailing) {
@@ -33,13 +29,9 @@ struct ContentView: View {
                                 cleanup = CleanupSession(model: model)
                             }
                             .disabled(!model.reviewsAvailable)
-                            Button("Создать альбом из «Оставить»", systemImage: "rectangle.stack.badge.plus") {
-                                albumName = "Фотоотбор"
-                                showExport = true
-                            }
-                            .disabled(model.authorizationStatus != .authorized || model.keptItems.isEmpty)
                             Button("Обновить", systemImage: "arrow.clockwise", action: model.refresh)
                         }
+                        .labelStyle(.iconOnly)
                         .disabled(model.isWorking)
                     }
                 }
@@ -54,16 +46,6 @@ struct ContentView: View {
                     cleanup = nil
                 }
             }
-            .alert("Новый альбом", isPresented: $showExport) {
-                TextField("Название", text: $albumName)
-                Button("Создать") {
-                    let title = albumName
-                    Task { await model.exportKept(toAlbumNamed: title) }
-                }
-                Button("Отмена", role: .cancel) {}
-            } message: {
-                Text("В альбом добавятся \(model.keptItems.count) фото из «\(model.albumTitle)». Оригиналы не дублируются.")
-            }
             .alert("Фотоотбор", isPresented: Binding(
                 get: { model.statusMessage != nil },
                 set: { if !$0 { model.statusMessage = nil } }
@@ -73,16 +55,22 @@ struct ContentView: View {
                 Text(model.statusMessage ?? "")
             }
         }
+        .fullScreenCover(item: $reviewRoute) { route in
+            NavigationStack {
+                PhotoDetailView(route: route, model: model)
+            }
+        }
         .task { model.refresh() }
         .onChange(of: scenePhase) { if $0 == .active { model.refresh() } }
-        .onChange(of: model.albumID) { _ in path.removeAll() }
+        .onChange(of: model.albumID) { _ in reviewRoute = nil }
         .onChange(of: model.authorizationStatus) { _ in
-            if !model.hasAccess { path.removeAll() }
+            if !model.hasAccess { reviewRoute = nil }
         }
     }
 
     private var libraryView: some View {
         let visible = model.filteredItems
+        let markedCount = model.items.count { $0.review.markedForDeletion }
         return VStack(spacing: 8) {
             if !model.reviewsAvailable {
                 Label("Не удалось прочитать сохранённые отметки. Отбор и очистка отключены, данные не перезаписаны.", systemImage: "exclamationmark.triangle")
@@ -117,7 +105,7 @@ struct ContentView: View {
             }
             .padding(.horizontal)
 
-            Text("Фото: \(visible.count) из \(model.items.count) · Оставить: \(model.keptItems.count)")
+            Text("Фото: \(visible.count) из \(model.items.count) · К удалению: \(markedCount)")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
 
@@ -133,7 +121,7 @@ struct ContentView: View {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 104), spacing: 8)], spacing: 8) {
                         ForEach(visible) { item in
                             Button {
-                                path.append(ReviewRoute(id: item.id, ids: visible.map(\.id)))
+                                reviewRoute = ReviewRoute(id: item.id, ids: visible.map(\.id))
                             } label: {
                                 PhotoTile(item: item)
                             }
@@ -153,10 +141,10 @@ struct ContentView: View {
             Image(systemName: "photo.on.rectangle.angled")
                 .font(.system(size: 56))
                 .foregroundStyle(.secondary)
-            Text(model.authorizationStatus == .notDetermined ? "Отберите лучшие фото" : "Нет доступа к Фото")
+            Text(model.authorizationStatus == .notDetermined ? "Разберите медиатеку" : "Нет доступа к Фото")
                 .font(.title2.weight(.semibold))
             if model.authorizationStatus == .notDetermined {
-                Text("Разрешите доступ к Фото, чтобы листать снимки и отмечать удачные.")
+                Text("Разрешите доступ к Фото, чтобы листать снимки и помечать ненужные.")
                 Button("Разрешить доступ к Фото") { Task { await model.requestAccess() } }
                     .buttonStyle(.borderedProminent)
             } else if model.authorizationStatus == .denied {
@@ -207,8 +195,7 @@ private func photoLabel(_ item: PhotoAssetItem) -> String {
 
 private func reviewLabel(_ review: PhotoReview) -> String {
     var status = [review.reviewed ? "Просмотрено" : "Не просмотрено"]
-    if review.keep { status.append("Оставить") }
-    if review.rating > 0 { status.append("Оценка: \(review.rating) из 5") }
+    if review.markedForDeletion { status.append("К удалению") }
     return status.joined(separator: ", ")
 }
 
@@ -221,16 +208,14 @@ private struct PhotoTile: View {
             .background(.secondary.opacity(0.15))
             .clipShape(RoundedRectangle(cornerRadius: 10))
             .overlay(alignment: .topTrailing) {
-                HStack(spacing: 4) {
-                    if item.review.keep { Image(systemName: "checkmark.circle.fill").foregroundStyle(.green) }
-                    if item.review.rating > 0 { Text("\(item.review.rating) ★").foregroundStyle(.yellow) }
-                    if !item.review.reviewed { Image(systemName: "circle.fill").foregroundStyle(.cyan) }
+                if item.review.markedForDeletion || !item.review.reviewed {
+                    Image(systemName: item.review.markedForDeletion ? "trash.fill" : "circle.fill")
+                        .foregroundStyle(item.review.markedForDeletion ? .white : .cyan)
+                        .font(.caption.bold())
+                        .padding(5)
+                        .background(item.review.markedForDeletion ? Color.red : .black.opacity(0.65), in: Capsule())
+                        .padding(4)
                 }
-                .font(.caption.bold())
-                .padding(5)
-                .background(.black.opacity(0.65), in: Capsule())
-                .padding(4)
-                .opacity(item.review.keep || item.review.rating > 0 || !item.review.reviewed ? 1 : 0)
             }
             .accessibilityHidden(true)
     }
@@ -240,12 +225,12 @@ private struct CleanupSession: Identifiable {
     let id = UUID()
     let albumID: String?
     let title: String
-    let candidates: [CleanupRule: [PhotoAssetItem]]
+    let candidates: [PhotoAssetItem]
 
     @MainActor init(model: PhotoLibraryModel) {
         albumID = model.albumID
         title = model.albumTitle
-        candidates = Dictionary(uniqueKeysWithValues: CleanupRule.allCases.map { ($0, model.cleanupCandidates(for: $0)) })
+        candidates = model.cleanupCandidates
     }
 }
 
@@ -253,22 +238,18 @@ private struct CleanupView: View {
     let session: CleanupSession
     let delete: (CleanupPlan) -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var rule = CleanupRule.reviewed
     @State private var confirm = false
 
     var body: some View {
-        let items = session.candidates[rule, default: []]
+        let items = session.candidates
         NavigationStack {
             List {
                 Section("Область: \(session.title)") {
-                    Picker("Правило", selection: $rule) {
-                        ForEach(CleanupRule.allCases) { Text($0.title).tag($0) }
-                    }
-                    Text("Учитываются все фото в указанной области, а не только фото под фильтром. «Оставить» защищает снимок.")
+                    Text("Здесь только фото с отметкой «К удалению», которые можно удалить. Фильтр сетки не влияет на список.")
                         .font(.footnote)
                 }
                 Section("Кандидаты: \(items.count)") {
-                    if items.isEmpty { Text("Нет снимков по этому правилу") }
+                    if items.isEmpty { Text("Нет фото для удаления") }
                     ForEach(items) { item in
                         HStack {
                             PhotoTile(item: item).frame(width: 56, height: 56)
@@ -292,7 +273,7 @@ private struct CleanupView: View {
             }
             .alert("Удалить \(items.count) фото?", isPresented: $confirm) {
                 Button("Удалить", role: .destructive) {
-                    delete(CleanupPlan(albumID: session.albumID, rule: rule, revisions: items.map(\.revision)))
+                    delete(CleanupPlan(albumID: session.albumID, revisions: items.map(\.revision)))
                 }
                 Button("Отмена", role: .cancel) {}
             } message: {
@@ -302,7 +283,7 @@ private struct CleanupView: View {
     }
 }
 
-private struct ReviewRoute: Hashable {
+private struct ReviewRoute: Identifiable {
     let id: String
     let ids: [String]
 }
@@ -310,6 +291,7 @@ private struct ReviewRoute: Hashable {
 private struct PhotoDetailView: View {
     let route: ReviewRoute
     @ObservedObject var model: PhotoLibraryModel
+    @Environment(\.dismiss) private var dismiss
     @State private var currentID: String
     @State private var readyRevision: PhotoRevision?
     @State private var comparisonID: String?
@@ -337,44 +319,56 @@ private struct PhotoDetailView: View {
                 .contentShape(Rectangle())
                 .gesture(DragGesture(minimumDistance: 30).onEnded { gesture in
                     let x = gesture.translation.width
-                    guard abs(x) > 45, abs(x) > abs(gesture.translation.height) else { return }
-                    if let target = x < 0 ? next : previous { move(to: target) }
+                    let y = gesture.translation.height
+                    if abs(x) > 45, abs(x) > abs(y) {
+                        if let target = x < 0 ? next : previous { move(to: target) }
+                    } else if y > 70, y > abs(x) * 1.5 {
+                        dismiss()
+                    }
                 })
 
-                HStack {
-                    Button("Назад", systemImage: "chevron.left") { if let previous { move(to: previous) } }
-                        .disabled(previous == nil)
-                    Spacer()
+                VStack(spacing: 4) {
                     Text("\(index + 1) / \(ids.count)").monospacedDigit()
-                    Spacer()
-                    Button("Вперёд", systemImage: "chevron.right") { if let next { move(to: next) } }
-                        .disabled(next == nil)
+                        .accessibilityLabel("Фото \(index + 1) из \(ids.count)")
+                        .accessibilityAdjustableAction { direction in
+                            switch direction {
+                            case .increment: if let next { move(to: next) }
+                            case .decrement: if let previous { move(to: previous) }
+                            @unknown default: break
+                            }
+                        }
+                    Text(photoLabel(item)).font(.footnote)
+                    if item.review.markedForDeletion {
+                        Label("Помечено к удалению", systemImage: "trash.fill")
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                    }
                 }
-                .labelStyle(.iconOnly)
-                .padding(.horizontal)
 
-                Text(photoLabel(item)).font(.footnote)
-                VStack(spacing: 8) {
-                    Button(item.review.keep ? "Снять «Оставить»" : "Оставить", systemImage: item.review.keep ? "checkmark.circle.fill" : "checkmark.circle") {
-                        model.updateReview(item.id) { $0.keep.toggle() }
-                    }
-                    StarRatingView(rating: item.review.rating) { rating in
-                        model.updateReview(item.id) { $0.rating = rating }
-                    }
-                    HStack {
-                        Button("Оставить и дальше") {
-                            model.updateReview(item.id) { $0.keep = true }
+                HStack {
+                    if item.review.markedForDeletion {
+                        Button("Снять отметку", systemImage: "arrow.uturn.backward") {
+                            model.updateReview(item.id) { $0.markedForDeletion = false }
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(model.isWorking || !model.reviewsAvailable)
+                    } else {
+                        Button("К удалению", systemImage: "trash") {
+                            model.updateReview(item.id) { $0.markedForDeletion = true }
                             if let next { move(to: next) }
                         }
-                        Button("1 ★ и дальше") {
-                            model.updateReview(item.id) { $0.rating = 1 }
-                            if let next { move(to: next) }
-                        }
-                        .disabled(item.review.keep)
+                        .buttonStyle(.bordered)
+                        .tint(.red)
+                        .disabled(readyRevision != item.revision || model.isWorking || !model.reviewsAvailable || !item.asset.canPerform(.delete))
+                        .accessibilityHint("Помечает фото и листает дальше. Удаление подтверждается отдельно.")
                     }
-                    .buttonStyle(.bordered)
+                    Button("Дальше", systemImage: "chevron.right") {
+                        if let next { move(to: next) }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(next == nil)
                 }
-                .disabled(readyRevision != item.revision || model.isWorking || !model.reviewsAvailable)
+                .padding(.horizontal)
                 .padding(.bottom, 8)
             } else {
                 Text("Снимок больше недоступен")
@@ -383,8 +377,14 @@ private struct PhotoDetailView: View {
         .navigationTitle("Просмотр")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            Button("Сравнить", systemImage: "rectangle.split.2x1") { comparisonID = next ?? previous }
-                .disabled(next == nil && previous == nil)
+            ToolbarItem(placement: .cancellationAction) {
+                Button("Закрыть") { dismiss() }
+            }
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button("Сравнить", systemImage: "rectangle.split.2x1") { comparisonID = next ?? previous }
+                    .labelStyle(.iconOnly)
+                    .disabled(next == nil && previous == nil)
+            }
         }
         .sheet(isPresented: Binding(get: { comparisonID != nil }, set: { if !$0 { comparisonID = nil } })) {
             ComparisonView(first: model.item(id: currentID), second: comparisonID.flatMap(model.item(id:)))

@@ -2,26 +2,18 @@ import Foundation
 import OSLog
 
 struct PhotoReview: Codable, Equatable {
-    var keep: Bool = false
-    var rating: Int = 0
-    var reviewed: Bool = false
-}
+    var reviewed: Bool
+    var markedForDeletion: Bool
 
-enum CleanupRule: String, CaseIterable, Identifiable {
-    case reviewed, lowRated
-
-    var id: Self { self }
-
-    var title: String {
-        switch self {
-        case .reviewed: "Просмотренные без «Оставить»"
-        case .lowRated: "Оценка 1–2 без «Оставить»"
-        }
+    init(reviewed: Bool = false, markedForDeletion: Bool = false) {
+        self.reviewed = reviewed
+        self.markedForDeletion = markedForDeletion
     }
 
-    func includes(_ review: PhotoReview) -> Bool {
-        guard review.reviewed, !review.keep else { return false }
-        return self == .reviewed || (1...2).contains(review.rating)
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        reviewed = try values.decode(Bool.self, forKey: .reviewed)
+        markedForDeletion = try values.decodeIfPresent(Bool.self, forKey: .markedForDeletion) ?? false
     }
 }
 
@@ -32,11 +24,10 @@ struct PhotoRevision: Hashable {
 
 struct CleanupPlan {
     let albumID: String?
-    let rule: CleanupRule
     let revisions: [PhotoRevision]
 
     func matches(reviews: [PhotoRevision: PhotoReview]) -> Bool {
-        !revisions.isEmpty && revisions.allSatisfy { reviews[$0].map(rule.includes) == true }
+        !revisions.isEmpty && revisions.allSatisfy { reviews[$0]?.markedForDeletion == true }
     }
 }
 
