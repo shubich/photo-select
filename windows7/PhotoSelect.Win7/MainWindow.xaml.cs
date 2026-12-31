@@ -7,12 +7,13 @@ using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Markup;
 using System.Windows.Media.Imaging;
 using Forms = System.Windows.Forms;
 
 namespace PhotoSelect.Win7
 {
-    public partial class MainWindow : Window
+    public sealed class MainWindow : Window
     {
         private static readonly HashSet<string> Extensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
@@ -21,14 +22,66 @@ namespace PhotoSelect.Win7
 
         private readonly List<PhotoItem> all = new List<PhotoItem>();
         private readonly ObservableCollection<PhotoItem> visible = new ObservableCollection<PhotoItem>();
+        private readonly ListView Photos;
+        private readonly TextBox FilterBox;
+        private readonly CheckBox KeepOnly;
+        private readonly TextBlock Counter;
+        private readonly TextBlock Status;
+        private readonly Image Preview;
         private string folder;
         private ReviewStore store;
         private bool changing;
 
         public MainWindow()
         {
-            InitializeComponent();
+            Title = "Фотоотбор для Windows 7";
+            Width = 1100;
+            Height = 720;
+            MinWidth = 760;
+            MinHeight = 460;
+            WindowStartupLocation = WindowStartupLocation.CenterScreen;
+
+            // Use the installed WPF parser rather than compiling .NET 3.5 XAML with the newer build tools.
+            DockPanel layout;
+            using (var xaml = typeof(MainWindow).Assembly.GetManifestResourceStream("PhotoSelect.Win7.MainWindow.xaml"))
+            {
+                layout = (DockPanel)XamlReader.Load(xaml);
+            }
+            Content = layout;
+            Photos = Find<ListView>(layout, "Photos");
+            FilterBox = Find<TextBox>(layout, "FilterBox");
+            KeepOnly = Find<CheckBox>(layout, "KeepOnly");
+            Counter = Find<TextBlock>(layout, "Counter");
+            Status = Find<TextBlock>(layout, "Status");
+            Preview = Find<Image>(layout, "Preview");
+
+            PreviewKeyDown += HandleKey;
+            FilterBox.TextChanged += FilterChanged;
+            KeepOnly.Checked += FilterChanged;
+            KeepOnly.Unchecked += FilterChanged;
+            Photos.SelectionChanged += SelectPhoto;
             Photos.ItemsSource = visible;
+
+            Find<Button>(layout, "OpenFolderButton").Click += OpenFolder;
+            Find<Button>(layout, "ToggleKeepButton").Click += ToggleKeep;
+            Find<Button>(layout, "ClearRatingButton").Click += ClearRating;
+            Find<Button>(layout, "ExportKeptButton").Click += ExportKept;
+            Find<Button>(layout, "RecycleReviewedButton").Click += RecycleReviewedWithoutKeep;
+            Find<Button>(layout, "RecycleLowRatedButton").Click += RecycleLowRated;
+            foreach (var button in Find<WrapPanel>(layout, "Toolbar").Children.OfType<Button>().Where(b => b.Tag != null))
+                button.Click += SetRating;
+
+            Find<MenuItem>(layout, "ToggleKeepItem").Click += ToggleKeep;
+            Find<MenuItem>(layout, "ClearRatingItem").Click += ClearRating;
+            Find<MenuItem>(layout, "ExportSelectedItem").Click += ExportSelected;
+            Find<MenuItem>(layout, "RecycleSelectedItem").Click += RecycleSelected;
+            foreach (var item in Find<MenuItem>(layout, "RatingMenu").Items.OfType<MenuItem>().Where(i => i.Tag != null))
+                item.Click += SetRating;
+        }
+
+        private static T Find<T>(FrameworkElement layout, string name) where T : FrameworkElement
+        {
+            return layout.FindName(name) as T ?? throw new InvalidOperationException("Missing XAML element: " + name);
         }
 
         private void OpenFolder(object sender, RoutedEventArgs e)

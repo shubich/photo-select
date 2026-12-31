@@ -1,8 +1,14 @@
+using System;
 using System.Windows;
 
 namespace PhotoSelect.Win7
 {
-    public partial class App : Application
+    public sealed class App : Application
     {
+        [STAThread]
+        public static void Main()
+        {
+            new App().Run(new MainWindow());
+        }
     }
 }

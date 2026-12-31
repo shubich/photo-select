@@ -41,3 +41,23 @@ jobs:
           name: PhotoSelect-Windows7
           path: windows7/artifacts/PhotoSelect-Windows7
           if-no-files-found: error
+      - name: Smoke-test the portable app on .NET Framework 3.5
+        timeout-minutes: 3
+        shell: powershell
+        run: |
+          if ((Get-WindowsOptionalFeature -Online -FeatureName NetFx3).State -ne 'Enabled') {
+            Enable-WindowsOptionalFeature -Online -FeatureName NetFx3 -All -NoRestart
+          }
+          $app = Start-Process windows7\artifacts\PhotoSelect-Windows7\PhotoSelectWin7.exe -PassThru
+          try {
+            $deadline = (Get-Date).AddSeconds(20)
+            do {
+              Start-Sleep -Milliseconds 250
+              $app.Refresh()
+              if ($app.HasExited) { throw "PhotoSelect exited during startup: $($app.ExitCode)" }
+              if ($app.MainWindowTitle -like '*Windows 7') { return }
+            } while ((Get-Date) -lt $deadline)
+            throw 'The PhotoSelect window did not open'
+          } finally {
+            if (!$app.HasExited) { Stop-Process -Id $app.Id }
+          }
