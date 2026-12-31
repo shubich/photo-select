@@ -13,8 +13,9 @@ namespace PhotoSelect.Win7
 
         public ReviewStore(string folder)
         {
-            var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "PhotoSelectWin7", "Reviews");
+            var root = Path.Combine(
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PhotoSelectWin7"),
+                "Reviews");
             Directory.CreateDirectory(root);
             file = Path.Combine(root, Hash(folder) + ".tsv");
             Load();

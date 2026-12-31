@@ -1,5 +1,5 @@
 #define AppName "PhotoSelect для Windows 7"
-#define AppVersion "0.1.0"
+#define AppVersion "0.1.1"
 #define AppPublisher "PhotoSelect"
 #define AppExeName "PhotoSelectWin7.exe"
 
@@ -37,23 +37,23 @@ Name: "{autodesktop}\PhotoSelect Win7"; Filename: "{app}\{#AppExeName}"; Tasks: 
 Filename: "{app}\{#AppExeName}"; Description: "Запустить PhotoSelect Win7"; Flags: nowait postinstall skipifsilent
 
 [Code]
-function IsDotNet48Installed(): Boolean;
+function IsDotNet35Enabled(): Boolean;
 var
-  Release: Cardinal;
+  Installed: Cardinal;
 begin
-  Result := RegQueryDWordValue(HKLM, 'SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full', 'Release', Release)
-    and (Release >= 528040);
+  Result := RegQueryDWordValue(HKLM32, 'SOFTWARE\Microsoft\NET Framework Setup\NDP\v3.5', 'Install', Installed)
+    and (Installed = 1);
 end;
 
 function InitializeSetup(): Boolean;
 begin
-  Result := IsDotNet48Installed();
+  Result := IsDotNet35Enabled();
   if not Result then
   begin
     MsgBox(
-      'Для PhotoSelect Win7 нужен .NET Framework 4.8 Runtime.' + #13#10 + #13#10 +
-      'Установите его с сайта Microsoft, перезагрузите компьютер при необходимости и запустите этот установщик снова:' + #13#10 +
-      'https://dotnet.microsoft.com/download/dotnet-framework/net48',
+      'Для PhotoSelect Win7 нужен компонент .NET Framework 3.5.' + #13#10 + #13#10 +
+      'Включите Microsoft .NET Framework 3.5.1 (Windows 7) или .NET Framework 3.5 (Windows 8.1) ' +
+      'в разделе «Панель управления → Программы и компоненты → Включение или отключение компонентов Windows».',
       mbCriticalError,
       MB_OK);
   end;

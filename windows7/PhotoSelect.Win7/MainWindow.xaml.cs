@@ -186,7 +186,7 @@ namespace PhotoSelect.Win7
                     }
                 }
                 Status.Text = "Скопировано: " + (items.Count - errors.Count) + " из " + items.Count;
-                if (errors.Count > 0) MessageBox.Show(this, string.Join("\n", errors.Take(10)),
+                if (errors.Count > 0) MessageBox.Show(this, string.Join("\n", errors.Take(10).ToArray()),
                     "Ошибки экспорта", MessageBoxButton.OK, MessageBoxImage.Warning);
             }
         }
@@ -227,7 +227,7 @@ namespace PhotoSelect.Win7
                 return;
             }
             var message = "Переместить в Корзину снимков: " + items.Count + "?\n\n" +
-                          string.Join("\n", items.Take(12).Select(i => (i.Keep ? "✓ " : "") + i.Name));
+                          string.Join("\n", items.Take(12).Select(i => (i.Keep ? "✓ " : "") + i.Name).ToArray());
             if (items.Count > 12) message += "\n… ещё: " + (items.Count - 12);
             if (MessageBox.Show(this, message, "Подтвердите перенос", MessageBoxButton.YesNo,
                 MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
@@ -253,7 +253,7 @@ namespace PhotoSelect.Win7
             SaveProgress();
             ApplyFilter();
             Status.Text = "Перемещено в Корзину: " + moved + " из " + items.Count;
-            if (errors.Count > 0) MessageBox.Show(this, string.Join("\n", errors.Take(10)),
+            if (errors.Count > 0) MessageBox.Show(this, string.Join("\n", errors.Take(10).ToArray()),
                 "Ошибки переноса", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
 

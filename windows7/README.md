@@ -1,13 +1,19 @@
 # Фотоотбор для Windows 7
 
-Это отдельная legacy-версия для Windows 7/8.1 на **.NET Framework 4.8 + WPF**. Она лежит отдельно от современной Windows-версии, потому что `.NET 10` на Windows 7 не поддерживается.
+Это отдельная legacy-версия для Windows 7/8.1 на **.NET Framework 3.5 + WPF**. Она лежит отдельно от современной Windows-версии, потому что `.NET 10` на Windows 7 не поддерживается.
+
+## Запуск
+
+Распакуйте архив `PhotoSelect-Windows7` и откройте `PhotoSelectWin7.exe` — установка приложения не нужна. Для установки с ярлыками запустите `PhotoSelectWin7Setup.exe`. Обе версии работают без .NET Framework 4.8.
+
+В Windows 7 нужный .NET Framework 3.5.1 уже входит в систему. Если компонент отключён, включите **Microsoft .NET Framework 3.5.1** в разделе «Панель управления → Программы и компоненты → Включение или отключение компонентов Windows». В Windows 8.1 компонент называется **.NET Framework 3.5**. Установщик проверяет его наличие и подсказывает, где включить.
 
 ## Сборка
 
-Собирать нужно на Windows с Visual Studio 2019/2022 или Build Tools, где установлен targeting pack **.NET Framework 4.8**:
+Собирайте на Windows с Visual Studio 2022 или Build Tools с поддержкой WPF. NuGet восстановит эталонные сборки .NET Framework 3.5 для компиляции:
 
 ```powershell
-msbuild windows7\PhotoSelect.Win7.sln /p:Configuration=Release
+msbuild windows7\PhotoSelect.Win7.sln /restore /p:Configuration=Release
 ```
 
 Готовый файл будет здесь:
@@ -16,11 +22,9 @@ msbuild windows7\PhotoSelect.Win7.sln /p:Configuration=Release
 windows7\PhotoSelect.Win7\bin\Release\PhotoSelectWin7.exe
 ```
 
-На Mac эта версия не собирается: .NET Framework и WPF targeting pack доступны только на Windows.
+На Mac эта версия не собирается: для компиляции WPF нужен Windows MSBuild.
 
 После пуша в GitHub можно не собирать вручную: workflow **Windows 7 legacy build** собирает приложение на Windows runner и публикует архив `PhotoSelect-Windows7` с `PhotoSelectWin7.exe`, установщиком `PhotoSelectWin7Setup.exe` и этой инструкцией.
-
-Установщик кладёт приложение в Program Files, создаёт ярлыки и проверяет наличие .NET Framework 4.8 Runtime. Если рантайм не установлен, он покажет ссылку на загрузку с сайта Microsoft и остановит установку.
 
 ## Что уже есть
 
@@ -34,6 +38,6 @@ windows7\PhotoSelect.Win7\bin\Release\PhotoSelectWin7.exe
 
 ## Ограничения
 
-Это не порт текущей Windows 10/11 версии один в один. Пока нет сетки миниатюр, подпапок, поиска дублей, сравнения, сжатия, конвертации, полноэкранного режима, скрытия деталей и HEIC/HEIF. Поддержка Windows 7 означает старый стек и ручную проверку на Windows; CI для этой папки пока не настроен.
+Это не порт текущей Windows 10/11 версии один в один. Пока нет сетки миниатюр, подпапок, поиска дублей, сравнения, сжатия, конвертации, полноэкранного режима, скрытия деталей и HEIC/HEIF. CI собирает приложение на Windows Server; запуск на Windows 7 проверяется отдельно.
 
 Первую проверку делайте на копиях фотографий. Если Windows предложит удалить файл без Корзины, отмените системный диалог.

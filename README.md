@@ -5,7 +5,7 @@
 - [`mac/`](mac/) — нативное приложение для macOS 13+ на SwiftUI.
 - [`ios/`](ios/) — первая iOS-версия на SwiftUI и Photos.
 - [`windows/`](windows/) — первая версия для Windows на C# и WPF.
-- [`windows7/`](windows7/) — отдельная legacy-версия для Windows 7/8.1 на .NET Framework 4.8.
+- [`windows7/`](windows7/) — отдельная legacy-версия для Windows 7/8.1 на .NET Framework 3.5.
 
 [Идеи и приоритеты развития →](ROADMAP.md)
 
@@ -102,17 +102,17 @@ dotnet publish windows/PhotoSelect.App -c Release -r win-x64 --self-contained -o
 
 ## Windows 7: legacy-версия
 
-Современная папка `windows/` не запускается на Windows 7, поэтому для старых систем есть отдельный проект `windows7/`. Его нужно собирать на Windows с Visual Studio 2019/2022 или Build Tools и установленным targeting pack **.NET Framework 4.8**:
+Современная папка `windows/` не запускается на Windows 7, поэтому для старых систем есть отдельный проект `windows7/`. Собирайте его на Windows с Visual Studio 2022 или Build Tools с поддержкой WPF; NuGet восстановит эталонные сборки .NET Framework 3.5:
 
 ```powershell
-msbuild windows7\PhotoSelect.Win7.sln /p:Configuration=Release
+msbuild windows7\PhotoSelect.Win7.sln /restore /p:Configuration=Release
 ```
 
-Готовый файл: `windows7\PhotoSelect.Win7\bin\Release\PhotoSelectWin7.exe`. На Mac эта версия не собирается, потому что .NET Framework WPF targeting pack доступен только на Windows.
+Готовый файл: `windows7\PhotoSelect.Win7\bin\Release\PhotoSelectWin7.exe`. На Mac эта версия не собирается: для компиляции WPF нужен Windows MSBuild.
 
 Legacy-версия умеет открыть папку, просматривать JPEG/PNG/BMP/GIF/TIFF верхнего уровня, ставить «Оставить» и оценки 1–5, сохранять прогресс, экспортировать копии и переносить выбранные снимки, просмотренные кадры без «Оставить» или кадры с оценкой 1–2 в Корзину после подтверждения. В ней пока нет подпапок, сетки, поиска дублей, сравнения, сжатия, конвертации, полноэкранного режима, скрытия деталей и HEIC/HEIF.
 
-После пуша в GitHub workflow **Windows 7 legacy build** собирает `PhotoSelectWin7.exe` и установщик `PhotoSelectWin7Setup.exe` на Windows runner, затем публикует архив `PhotoSelect-Windows7`. Установщик проверяет наличие .NET Framework 4.8 Runtime, кладёт приложение в Program Files и создаёт ярлыки. Если .NET Framework 4.8 не установлен, установщик покажет ссылку на загрузку с сайта Microsoft.
+После пуша в GitHub workflow **Windows 7 legacy build** публикует архив `PhotoSelect-Windows7` с портативным `PhotoSelectWin7.exe` и установщиком `PhotoSelectWin7Setup.exe`. Для запуска нужен только встроенный в Windows 7 компонент .NET Framework 3.5.1; если он отключён, [его можно включить в компонентах Windows](windows7/README.md#запуск). Версия 4.8 не нужна.
 
 ## macOS: использование
 

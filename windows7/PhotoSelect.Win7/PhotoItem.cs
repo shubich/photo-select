@@ -1,7 +1,6 @@
 using System;
 using System.ComponentModel;
 using System.IO;
-using System.Runtime.CompilerServices;
 
 namespace PhotoSelect.Win7
 {
@@ -35,8 +34,8 @@ namespace PhotoSelect.Win7
             {
                 if (keep == value) return;
                 keep = value;
-                Changed();
-                Changed("Status");
+                Changed(nameof(Keep));
+                Changed(nameof(Status));
             }
         }
 
@@ -48,9 +47,9 @@ namespace PhotoSelect.Win7
                 var next = Math.Max(0, Math.Min(5, value));
                 if (rating == next) return;
                 rating = next;
-                Changed();
-                Changed("Stars");
-                Changed("Status");
+                Changed(nameof(Rating));
+                Changed(nameof(Stars));
+                Changed(nameof(Status));
             }
         }
 
@@ -61,8 +60,8 @@ namespace PhotoSelect.Win7
             {
                 if (reviewed == value) return;
                 reviewed = value;
-                Changed();
-                Changed("Status");
+                Changed(nameof(Reviewed));
+                Changed(nameof(Status));
             }
         }
 
@@ -96,7 +95,7 @@ namespace PhotoSelect.Win7
                    file.CreationTimeUtc.Ticks == CreatedUtcTicks;
         }
 
-        private void Changed([CallerMemberName] string property = null)
+        private void Changed(string property)
         {
             var handler = PropertyChanged;
             if (handler != null) handler(this, new PropertyChangedEventArgs(property));
