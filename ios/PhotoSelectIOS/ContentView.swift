@@ -9,7 +9,7 @@ struct ContentView: View {
     @State private var reviewRoute: ReviewRoute?
     @State private var cleanup: CleanupSession?
     @State private var pendingDeletion: CleanupPlan?
-    @State private var thumbnailSizeIndex = 1
+    @State private var columnOffset = 0
 
     var body: some View {
         NavigationStack {
@@ -129,8 +129,10 @@ struct ContentView: View {
     private func photoGrid(_ items: [PhotoAssetItem]) -> some View {
         GeometryReader { proxy in
             let standard = max(3, Int((proxy.size.width - 8) / 112))
-            let counts = [standard * 2, standard, (standard * 2 + 1) / 3, standard / 2]
-            let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: counts[thumbnailSizeIndex])
+            let minimum = standard / 2
+            let maximum = standard * 2
+            let count = min(max(standard + columnOffset, minimum), maximum)
+            let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: count)
             ScrollView {
                 LazyVGrid(columns: columns, spacing: 8) {
                     ForEach(items) { item in
@@ -148,8 +150,8 @@ struct ContentView: View {
                 .padding(8)
                 .background {
                     GridPinchCapture { scale in
-                        let step = scale > 1 ? 1 : -1
-                        thumbnailSizeIndex = min(max(thumbnailSizeIndex + step, 0), counts.count - 1)
+                        let step = scale > 1 ? -1 : 1
+                        columnOffset = min(max(count + step, minimum), maximum) - standard
                     }
                 }
             }
